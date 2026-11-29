@@ -207,6 +207,7 @@ fi
 
 firewall_dir="${HOME}/services/security/firewall/${firewall}"
 updated="0"
+failed="0"
 
 for fw_step in \
         InitialiseFirewall.sh \
@@ -235,12 +236,19 @@ do
         elif [ "${step_exit}" -ne 0 ]
         then
                 /bin/echo "Error: ${fw_step} failed with exit code ${step_exit}." >&2
-                exit 1
+                #if one step fails we don't want to exit yet we want to try the next step so we just log the error and set a 'failed' flag
+                failed="1"
         fi
 done
 
 "${firewall_dir}/ReloadFirewall.sh" "${updated}"
 
-exit 0
+if [ "${failed}" -eq "1" ]
+then
+        /bin/echo "Error: Seting up firewall failed at least one step." >&2
+        exit 1
+else
+        exit 0
+fi
 
 
