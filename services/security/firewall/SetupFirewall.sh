@@ -243,7 +243,7 @@ done
 
 "${firewall_dir}/ReloadFirewall.sh" "${updated}"
 
-if [ "${failed}" -eq "1" ]
+if [ "${failed}" -eq 1 ]
 then
         /bin/echo "Error: Seting up firewall failed at least one step." >&2
         exit 1
