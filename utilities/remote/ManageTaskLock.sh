@@ -1,7 +1,7 @@
 #!/bin/sh
 ################################################################################
 # Description: Atomic distributed task mutex using ADT's native database
-#              connection utilities (ConnectToRemoteMYSQLDB.sh / PostgresDB.sh).
+#              connection utilities (ConnectToRemoteMySQL.sh / ConnectToRemotePostgres.sh).
 #
 # Usage:
 #   Acquire: ./ManageTaskLock.sh acquire "<task_name>" [ttl_seconds]
@@ -18,6 +18,13 @@ if [ -z "${ACTION}" ] || [ -z "${TASK_NAME}" ]; then
         exit 2
 fi
 
+case "${TTL}" in
+        ''|*[!0-9]*)
+                /bin/echo "Error: ttl_seconds must be a positive integer." >&2
+                exit 2
+                ;;
+esac
+
 HOME="`/bin/cat /home/homedir.dat`"
 CONFIG="${HOME}/utilities/config/ExtractConfigValue.sh"
 REMOTE_UTILS="${HOME}/utilities/remote"
@@ -33,8 +40,8 @@ if /bin/echo "${DB_TYPE} ${DB_DBAAS_TYPE}" | /bin/grep -qi "postgres"; then
         case "${ACTION}" in
                 acquire)
                         WON="`{
-                                /bin/echo "\c adt_ops"
-                                /bin/echo "\t on"
+                                /usr/bin/printf '\\c adt_ops\n'
+                                /usr/bin/printf '\\t on\n'
                                 /bin/echo "WITH upserted AS (
                                         INSERT INTO adt_task_locks (task_name, locked_by, acquired_at, expires_at)
                                         VALUES ('${SAFE_TASK}', '${NODE_ID}', EXTRACT(EPOCH FROM NOW())::BIGINT, EXTRACT(EPOCH FROM NOW())::BIGINT + ${TTL})
@@ -51,8 +58,8 @@ if /bin/echo "${DB_TYPE} ${DB_DBAAS_TYPE}" | /bin/grep -qi "postgres"; then
                 ;;
         renew)
                 RENEWED="`{
-                        /bin/echo "\c adt_ops"
-                        /bin/echo "\t on"
+                        /usr/bin/printf '\\c adt_ops\n'
+                        /usr/bin/printf '\\t on\n'
                         /bin/echo "WITH updated AS (
                                 UPDATE adt_task_locks
                                 SET expires_at = EXTRACT(EPOCH FROM NOW())::BIGINT + ${TTL}
@@ -67,7 +74,7 @@ if /bin/echo "${DB_TYPE} ${DB_DBAAS_TYPE}" | /bin/grep -qi "postgres"; then
         ;;
 release)
         {
-                /bin/echo "\c adt_ops"
+                /usr/bin/printf '\\c adt_ops\n'
                 /bin/echo "DELETE FROM adt_task_locks WHERE task_name = '${SAFE_TASK}' AND locked_by = '${NODE_ID}';"
         } | "${PG_CONN}" >/dev/null 2>&1
 exit 0
@@ -89,10 +96,7 @@ else
                         locked_by   = IF(expires_at < UNIX_TIMESTAMP(), VALUES(locked_by), locked_by),
                         acquired_at = IF(expires_at < UNIX_TIMESTAMP(), VALUES(acquired_at), acquired_at),
                         expires_at  = IF(expires_at < UNIX_TIMESTAMP(), VALUES(expires_at), expires_at);
-                        SELECT COUNT(*) FROM adt_ops.adt_task_locks
-                        WHERE task_name = '${SAFE_TASK}'
-                        AND locked_by = '${NODE_ID}'
-                        AND expires_at >= UNIX_TIMESTAMP();" | "${MYSQL_CONN}" 2>/dev/null | /usr/bin/tr -d ' |+-' | /bin/grep -x '1'`"
+                        SELECT IF(ROW_COUNT() > 0, 1, 0);" | "${MYSQL_CONN}" 2>/dev/null | /usr/bin/tr -d ' |+-' | /bin/grep -x '1'`"
                         [ "${WON}" = "1" ] && exit 0 || exit 1
                         ;;
                 renew)
@@ -102,7 +106,10 @@ else
                         WHERE task_name = '${SAFE_TASK}'
                         AND locked_by = '${NODE_ID}'
                         AND expires_at >= UNIX_TIMESTAMP();
-                        SELECT ROW_COUNT();" | "${MYSQL_CONN}" 2>/dev/null | /usr/bin/tr -d ' |+-' | /bin/grep -x '1'`"
+                        SELECT COUNT(*) FROM adt_ops.adt_task_locks
+                        WHERE task_name = '${SAFE_TASK}'
+                        AND locked_by = '${NODE_ID}'
+                        AND expires_at >= UNIX_TIMESTAMP();" | "${MYSQL_CONN}" 2>/dev/null | /usr/bin/tr -d ' |+-' | /bin/grep -x '1'`"
                         [ "${RENEWED}" = "1" ] && exit 0 || exit 1
                         ;;
                 release)
