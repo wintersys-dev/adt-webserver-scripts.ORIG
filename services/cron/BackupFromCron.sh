@@ -70,12 +70,14 @@ fi
 # Validate that the required backup periodicity argument was provided
 if [ -z "${1}" ]
 then
-        /bin/echo "Error: Backup periodicity argument is required." >&2
-        /bin/echo "Usage: $0 <periodicity>" >&2
+        /bin/echo "Error: Backup periodicity, build_machine and max_archives arguments are required." >&2
+        /bin/echo "Usage: $0 <periodicity> <build_machine> <max_archives>" >&2
         exit 1
 fi
 
 periodicity="${1}"
+build_machine="${2}"
+max_archives="${3}"
 
 # Verify and execute the webroot backup workflow
 backup_script="${HOME}/application/backup/Backup.sh"
@@ -86,7 +88,7 @@ then
 fi
 
 set +e
-"${backup_script}" "${periodicity}"
+"${backup_script}" "${periodicity}" "${build_machine}" "${max_archives}"
 backup_exit_code="$?"
 set -e
 
