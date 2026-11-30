@@ -9,12 +9,14 @@
 # Usage       : ./check_ssl_expiry.sh [fullchain_file]
 ################################################################################
 
-set -eu
+set -e
+
+
 
 # 7 days in seconds (7 * 86400)
 EXPIRY_THRESHOLD="604800"
-fullchain_file="${HOME}/"
-SEND_EMAIL_SCRIPT="/usr/local/wintersys/bin/SendEmail.sh"
+fullchain_file="${HOME}/ssl/live/${WEBSITE_URL}/fullchain.pem"
+SEND_EMAIL_SCRIPT="${HOME}/services/email/SendEmail.sh"
 HOSTNAME_STR="$(hostname -f 2>/dev/null || hostname)"
 
 status() {
