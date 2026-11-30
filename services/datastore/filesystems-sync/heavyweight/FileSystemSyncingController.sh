@@ -3,7 +3,7 @@
 #: Purpose:     Orchestrates historical recovery, outgoing/incoming delta syncs, and S3 housekeeping across webservers.
 #: Author:      Peter Winter
 #: Date:        30/11/2026
-#: Version:     2.0
+#: Version:     1.0
 #:
 #: Usage:       FilesystemsSyncingController.sh "<execution_order>" "<target_directory>" "<bucket_type>"
 #:              FilesystemsSyncingController.sh [-h|--help]
