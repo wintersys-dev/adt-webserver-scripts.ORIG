@@ -3,14 +3,14 @@
 #: Purpose:     Synchronizes the active webroot, strips excluded paths, archives it, and uploads to the datastore.
 #: Author:      Peter Winter
 #: Date:        30/11/2026
-#: Version:     1.0
+#: Version:     1.3
 #:
-#: Usage:       Backup.sh "<periodicity>" ["build-machine"] [max_archives]
+#: Usage:       Backup.sh "<periodicity>" ["build-machine"|"none"] [max_archives]
 #:              Backup.sh [-h|--help]
 #:
 #: Parameters:
 #:   $1         [Required] Backup periodicity (hourly, daily, weekly, monthly, bimonthly, shutdown, manual)
-#:   $2         [Optional] Pass "build-machine" to bypass the distributed task lock
+#:   $2         [Optional] Pass "build-machine" to bypass the distributed task lock, "none" for standard mode, or omit
 #:   $3         [Optional] Number of rotated archives to retain (defaults to MAXARCHIVES config or 5)
 #:
 #: Environment:
@@ -77,7 +77,7 @@ fi
 if [ -z "${1}" ]
 then
         /bin/echo "Error: This script needs to be run with the <build periodicity> parameter." >&2
-        /bin/echo "Usage: $0 <hourly|daily|weekly|monthly|bimonthly|shutdown|manual> [build-machine] [max_archives]" >&2
+        /bin/echo "Usage: $0 <hourly|daily|weekly|monthly|bimonthly|shutdown|manual> [build-machine|none] [max_archives]" >&2
         exit 1
 fi
 
@@ -110,7 +110,6 @@ err_file="backup_err_${timestamp}"
 
 exec 1>>"${log_dir}/${log_file}"
 exec 2>>"${log_dir}/${err_file}"
-
 # Extract website and multi-region configuration values
 WEBSITE_URL="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'WEBSITEURL')"
 WEBSITE_NAME="$(/bin/echo "${WEBSITE_URL}" | /usr/bin/awk -F'.' '{print $2}')"
@@ -133,12 +132,35 @@ fi
 
 # Normalize and validate backup periodicity and optional parameters
 period="$(/bin/echo "${1}" | /usr/bin/tr '[:upper:]' '[:lower:]')"
-build_machine="${2}"
-max_archives="${3}"
+build_machine=""
+max_archives=""
+
+case "${2}" in
+        build-machine)
+                build_machine="build-machine"
+                max_archives="${3}"
+                ;;
+        none|'')
+                build_machine=""
+                max_archives="${3}"
+                ;;
+        *[!0-9]*)
+                /bin/echo "Error: Invalid second parameter (${2}). Expected 'build-machine', 'none', or numeric max_archives." >&2
+                exit 1
+                ;;
+        *)
+                build_machine=""
+                max_archives="${2}"
+                ;;
+esac
 
 if [ -z "${max_archives}" ]
 then
-        max_archives="10"
+        max_archives="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'MAXARCHIVES' 2>/dev/null || true)"
+fi
+if [ -z "${max_archives}" ]
+then
+        max_archives="5"
 fi
 
 case "${max_archives}" in
@@ -264,7 +286,7 @@ then
 fi
 
 # Rotate any existing active backup archive in the datastore
-existing_files="$("${datastore_ops}/ListFromDatastore.sh" "backup-webroot" "${backup_file}" "${bucket_suffix}")"
+existing_files="$("${datastore_ops}/ListFromDatastore.sh" "backup-webroot" "${backup_file}" "${bucket_suffix}" | /usr/bin/awk -F'/' '{print $NF}' | /usr/bin/tr -d ' \r' || true)"
 if /bin/echo "${existing_files}" | /usr/bin/grep -qx "${backup_file}"
 then
         archive_target="${backup_file}.ARCHIVE.$(/bin/date +%Y%m%d%H%M%S)"
@@ -276,14 +298,15 @@ fi
 /bin/rm -rf "${livebackup_dir}"
 
 # Prune rotated archives older than the most recent ${max_archives}
-archive_list="$("${datastore_ops}/ListFromDatastore.sh" "backup-webroot" "${backup_file}.ARCHIVE.*" "${bucket_suffix}" | /usr/bin/grep "^${backup_file}\.ARCHIVE\." | /usr/bin/sort -r)"
+archive_list="$("${datastore_ops}/ListFromDatastore.sh" "backup-webroot" "${backup_file}" "${bucket_suffix}" | /usr/bin/awk -F'/' '{print $NF}' | /usr/bin/tr -d ' \r' | /usr/bin/grep "^${backup_file}\.ARCHIVE\." | /usr/bin/sort -r || true)"
 
 archive_count="0"
 for old_archive in ${archive_list}
 do
         archive_count="$((archive_count + 1))"
-        if [ "${archive_count}" -ge "${max_archives}" ]
+        if [ "${archive_count}" -gt "${max_archives}" ]
         then
+                /bin/echo "Pruning old archive (${archive_count} > ${max_archives}): ${old_archive}"
                 "${datastore_ops}/DeleteFromDatastore.sh" "backup-webroot" "${old_archive}" "distributed" "${bucket_suffix}"
         fi
 done
