@@ -153,6 +153,7 @@ lock_held="0"
 heartbeat_pid=""
 
 cleanup_lock() {
+        rc=$?
         if [ -n "${heartbeat_pid}" ]
         then
                 /bin/kill "${heartbeat_pid}" 2>/dev/null || true
@@ -161,6 +162,7 @@ cleanup_lock() {
         then
                 "${lock_script}" release "${lock_name}" || true
         fi
+        exit "${rc}"
 }
 trap cleanup_lock EXIT INT TERM
 
