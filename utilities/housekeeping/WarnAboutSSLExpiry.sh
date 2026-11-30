@@ -114,7 +114,7 @@ send_alert()
 
         if [ -f "${send_email_script}" ] && [ -x "${send_email_script}" ]
         then
-                "${send_email_script}" "${subject}" "${body}"
+                "${send_email_script}" "${subject}" "${body}" "ERROR"
         else
                 log_error "Email notification script missing or not executable at ${send_email_script}"
         fi
