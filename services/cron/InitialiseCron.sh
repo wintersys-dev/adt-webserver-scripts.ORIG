@@ -226,11 +226,11 @@ case "${node_hostname}" in
                 # Scheduled webroot backup jobs
                 {
                         /bin/echo "30 1 * * * ${HOME}/utilities/security/EnforcePermissions.sh ${logging}"
-                        /bin/echo "2 * * * * ${HOME}/services/cron/BackupFromCron.sh 'hourly' ${logging}"
-                        /bin/echo "30 2 * * * ${HOME}/services/cron/BackupFromCron.sh 'daily' ${logging}"
-                        /bin/echo "30 3 * * 7 ${HOME}/services/cron/BackupFromCron.sh 'weekly' ${logging}"
-                        /bin/echo "30 4 1 * * ${HOME}/services/cron/BackupFromCron.sh 'monthly' ${logging}"
-                        /bin/echo "30 5 1 Jan,Mar,May,Jul,Sep,Nov * ${HOME}/services/cron/BackupFromCron.sh 'bimonthly' ${logging}"
+                        /bin/echo "2 * * * * ${HOME}/services/cron/BackupFromCron.sh 'hourly' '' '15' ${logging}"
+                        /bin/echo "30 2 * * * ${HOME}/services/cron/BackupFromCron.sh 'daily' '' '15' ${logging}"
+                        /bin/echo "30 3 * * 7 ${HOME}/services/cron/BackupFromCron.sh 'weekly' '' '15' ${logging}"
+                        /bin/echo "30 4 1 * * ${HOME}/services/cron/BackupFromCron.sh 'monthly' '' '15' ${logging}"
+                        /bin/echo "30 5 1 Jan,Mar,May,Jul,Sep,Nov * ${HOME}/services/cron/BackupFromCron.sh 'bimonthly' '' '15' ${logging}"
                 } >> "${tmp_cron}"
                 ;;
 esac
