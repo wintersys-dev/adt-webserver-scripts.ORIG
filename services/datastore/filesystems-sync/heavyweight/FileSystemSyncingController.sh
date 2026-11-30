@@ -1,12 +1,12 @@
 #!/bin/sh
-#: Name:        FilesystemsSyncController.sh
+#: Name:        FilesystemsSyncingController.sh
 #: Purpose:     Orchestrates historical recovery, outgoing/incoming delta syncs, and S3 housekeeping across webservers.
 #: Author:      Peter Winter
 #: Date:        30/11/2026
 #: Version:     2.0
 #:
-#: Usage:       FilesystemsSyncController.sh "<execution_order>" "<target_directory>" "<bucket_type>"
-#:              FilesystemsSyncController.sh [-h|--help]
+#: Usage:       FilesystemsSyncingController.sh "<execution_order>" "<target_directory>" "<bucket_type>"
+#:              FilesystemsSyncingController.sh [-h|--help]
 #:
 #: Parameters:
 #:   $1         [Required] Execution order identifier
