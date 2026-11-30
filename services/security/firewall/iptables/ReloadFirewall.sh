@@ -83,7 +83,7 @@ then
 
         /usr/sbin/netfilter-persistent save
         /usr/sbin/netfilter-persistent reload
-        if [ "$?" -ne 0 ] )
+        if [ "$?" -ne 0 ] 
         then
                 /bin/echo "Error: /usr/sbin/netfilter-persistent failed to reload." >&2
                 exit 1
