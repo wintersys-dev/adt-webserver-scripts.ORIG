@@ -151,6 +151,7 @@ case "${node_hostname}" in
                 esac
 
                 /bin/echo "45 4 * * * /bin/rm -f ${HOME}/runtime/FIREWALL-ACTIVE" >> "${tmp_cron}"
+                /bin/echo "@daily ${HOME}/utilities/housekeeping/WarnAboutSSLExpiry.sh ${logging}" >> "${tmp_cron}"
                 ;;
 
         ws-*|*-rp-*)
@@ -169,6 +170,7 @@ case "${node_hostname}" in
                                         fi
                                 fi
                                 /bin/echo "*/1 * * * * ${HOME}/utilities/security/CheckWebrootImmutabilityStatus.sh ${logging}" >> "${tmp_cron}"
+                                /bin/echo "@daily ${HOME}/utilities/housekeeping/WarnAboutSSLExpiry.sh ${logging}" >> "${tmp_cron}"
                                 ;;
                 esac
 
