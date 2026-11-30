@@ -4,6 +4,7 @@
 # Date :  07/06/2021
 # Description: Connect to the remote Postgres database and execute a query if 
 # present. It uses the provided credentials that are part of the build process.
+# Set ADT_DB_NAME in the environment to target an alternate database (e.g. adt_ops).
 #####################################################################################
 # License Agreement:
 # This file is part of The Agile Deployment Toolkit.
@@ -16,7 +17,7 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 # You should have received a copy of the GNU General Public License
-# along with The Agile Deployment Toolkit.  If not, see <http://www.gnu.org/licenses/>.
+# along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
 #######################################################################################
 #######################################################################################
 #set -x
@@ -31,7 +32,7 @@ num_args="$#"
 count="1"
 sql_command=""
 
-while ( [ "{num_args}" != "0" ] && [ "${count}" -le "${num_args}" ] )
+while ( [ "${num_args}" != "0" ] && [ "${count}" -le "${num_args}" ] )
 do
         sql_command="${sql_command} ${1}"
         count="`/usr/bin/expr ${count} + 1`"
@@ -54,7 +55,12 @@ then
         DB_P="`/bin/echo ${DB_P} | /usr/bin/awk -F':::' '{print $1}'`"
 fi
 
-DB_N="`${HOME}/utilities/config/ExtractConfigValue.sh 'DBNAME' | /usr/bin/tr '[:upper:]' '[:lower:]'`"
+if [ -n "${ADT_DB_NAME}" ]
+then
+        DB_N="`/bin/echo "${ADT_DB_NAME}" | /usr/bin/tr '[:upper:]' '[:lower:]'`"
+else
+        DB_N="`${HOME}/utilities/config/ExtractConfigValue.sh 'DBNAME' | /usr/bin/tr '[:upper:]' '[:lower:]'`"
+fi
 
 if ( [ "`${HOME}/utilities/config/CheckConfigValue.sh DATABASEINSTALLATIONTYPE:DBaaS`" = "1" ] )
 then
@@ -68,11 +74,11 @@ else
 fi
 
 DB_PORT="`${HOME}/utilities/config/ExtractConfigValue.sh 'DBPORT'`"
-export PGPASSWORD=${DB_P}
 
 if ( [ "${sql_command}" != "" ]  )
 then
-        /usr/bin/psql -t -U ${DB_U} -h ${HOST} -p ${DB_PORT} ${DB_N} -c "${sql_command}"
+        PGPASSWORD="${DB_P}" /usr/bin/psql -t -U ${DB_U} -h ${HOST} -p ${DB_PORT} ${DB_N} -c "${sql_command}"
 else
-        /usr/bin/psql -U ${DB_U} -h ${HOST} -p ${DB_PORT} ${DB_N}
+        PGPASSWORD="${DB_P}" /usr/bin/psql -U ${DB_U} -h ${HOST} -p ${DB_PORT} ${DB_N}
 fi
+
