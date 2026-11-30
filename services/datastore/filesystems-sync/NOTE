@@ -1,0 +1,38 @@
+# Acquire distributed lock to prevent overlapping syncs or split-brain deletions
+lock_script="${HOME}/utilities/remote/ManageTaskLock.sh"
+node_id="$(/bin/hostname)"
+
+# Use "webroot-sync-${node_id}" for per-node pulls, OR
+# use "webroot-prune-history-${WEBSITE_URL}" for cluster-wide datastore pruning
+lock_name="webroot-sync-${node_id}"
+lock_ttl="300"
+lock_held="0"
+heartbeat_pid=""
+
+cleanup_lock() {
+        if [ -n "${heartbeat_pid}" ]
+        then
+                /bin/kill "${heartbeat_pid}" 2>/dev/null || true
+        fi
+        if [ "${lock_held}" = "1" ]
+        then
+                "${lock_script}" release "${lock_name}" || true
+        fi
+}
+trap cleanup_lock EXIT INT TERM
+
+if ! "${lock_script}" acquire "${lock_name}" "${lock_ttl}"
+then
+        /bin/echo "Filesystem sync lock (${lock_name}) is currently active; skipping run."
+        exit 0
+fi
+lock_held="1"
+
+# Renew lease every 120 seconds for large media directories
+(
+        while /bin/sleep 120
+        do
+                "${lock_script}" renew "${lock_name}" "${lock_ttl}" || exit 1
+        done
+) &
+heartbeat_pid=$!
