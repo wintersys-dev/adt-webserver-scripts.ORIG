@@ -4,6 +4,7 @@
 # Date :  07/06/2021
 # Description: Connect to the remote MySQL or MariaDB database and execute a query if 
 # present. It uses the provided credentials that are part of the build process.
+# Set ADT_DB_NAME in the environment to target an alternate database (e.g. adt_ops).
 #####################################################################################
 # License Agreement:
 # This file is part of The Agile Deployment Toolkit.
@@ -16,7 +17,7 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 # You should have received a copy of the GNU General Public License
-# along with The Agile Deployment Toolkit.  If not, see <http://www.gnu.org/licenses/>.
+# along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
 #######################################################################################
 #######################################################################################
 #set -x
@@ -59,7 +60,7 @@ num_args="$#"
 count="1"
 sql_command=""
 
-while ( [ "{num_args}" != "0" ] && [ "${count}" -le "${num_args}" ] )
+while ( [ "${num_args}" != "0" ] && [ "${count}" -le "${num_args}" ] )
 do
         sql_command="${sql_command} ${1}"
         count="`/usr/bin/expr ${count} + 1`"
@@ -75,11 +76,15 @@ then
 fi
 if ( [ "`/bin/echo ${DB_P} | /bin/grep ':::'`" != "" ] )
 then
-        DB_P="`/bin/echo ${DB_P} | /usr/bin/awk -F':::' '{print $1}'`"
+        DB_P="`/bin/echo ${DB_P} | /bin/awk -F':::' '{print $1}'`"
 fi
 
-DB_N="`${HOME}/utilities/config/ExtractConfigValue.sh 'DBNAME'`"
-
+if [ -n "${ADT_DB_NAME}" ]
+then
+        DB_N="${ADT_DB_NAME}"
+else
+        DB_N="`${HOME}/utilities/config/ExtractConfigValue.sh 'DBNAME'`"
+fi
 
 if ( [ "`${HOME}/utilities/config/CheckConfigValue.sh DATABASEINSTALLATIONTYPE:DBaaS`" = "1" ] )
 then
@@ -105,6 +110,7 @@ credentials_file=${HOME}/.mysql-credentials.cnf
 /bin/echo "password=${DB_P}" >> ${credentials_file}
 /bin/echo "port=${DB_PORT}" >> ${credentials_file}
 /bin/echo "host=${HOST}" >> ${credentials_file}
+/bin/chmod 600 ${credentials_file}
 
 if ( [ "${sql_command}" != "" ]  )
 then
@@ -112,4 +118,6 @@ then
 else
         ${mysql} --defaults-extra-file=${credentials_file} ${ssl} ${verify_cert} -A ${DB_N}
 fi
+
+
 
