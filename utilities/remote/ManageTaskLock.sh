@@ -3,13 +3,10 @@
 #: Purpose:     Atomic distributed task mutex using ADT's native remote database connection utilities.
 #: Author:      Peter Winter
 #: Date:        30/11/2026
-#: Version:     1.0
+#: Version:     1.1
 #:
 #: Usage:       ManageTaskLock.sh "<action>" "<task_name>" [ttl_seconds]
 #:              ManageTaskLock.sh [-h|--help]
-#:  Acquire: ./ManageTaskLock.sh acquire "<task_name>" [ttl_seconds]
-#:  Renew:   ./ManageTaskLock.sh renew   "<task_name>" [ttl_seconds]
-#:  Release: ./ManageTaskLock.sh release "<task_name>"
 #:
 #: Parameters:
 #:   $1         [Required] Lock action (acquire, renew, release)
@@ -17,7 +14,8 @@
 #:   $3         [Optional] Lease duration in seconds (defaults to 900)
 #:
 #: Environment:
-#:   HOME       Resolved automatically from /home/homedir.dat
+#:   HOME         Resolved automatically from /home/homedir.dat
+#:   ADT_DB_NAME  Target operations database (defaults to "adt_ops")
 #:
 #: Dependencies:
 #:   - /home/homedir.dat
@@ -83,6 +81,7 @@ fi
 config_extractor="${HOME}/utilities/config/ExtractConfigValue.sh"
 remote_utils="${HOME}/utilities/remote"
 node_id="$(/bin/hostname)"
+ops_db="${ADT_DB_NAME:-adt_ops}"
 
 DB_TYPE="$("${config_extractor}" 'DATABASEINSTALLATIONTYPE')"
 DB_DBAAS_TYPE="$("${config_extractor}" 'DATABASEDBaaSINSTALLATIONTYPE')"
@@ -95,7 +94,6 @@ then
         case "${action}" in
                 acquire)
                         won="$({
-                                /usr/bin/printf '\\c adt_ops\n'
                                 /usr/bin/printf '\\t on\n'
                                 /bin/echo "WITH upserted AS (
                                         INSERT INTO adt_task_locks (task_name, locked_by, acquired_at, expires_at)
@@ -108,7 +106,7 @@ then
                                         RETURNING locked_by
                                 )
                                 SELECT COUNT(*) FROM upserted WHERE locked_by = '${node_id}';"
-                        } | "${pg_conn}" 2>/dev/null | /usr/bin/tr -d ' ' | /bin/grep -x '1')"
+                        } | ADT_DB_NAME="${ops_db}" "${pg_conn}" 2>/dev/null | /usr/bin/tr -d ' ' | /bin/grep -x '1')"
 
                         if [ "${won}" = "1" ]
                         then
@@ -119,7 +117,6 @@ then
                         ;;
                 renew)
                         renewed="$({
-                                /usr/bin/printf '\\c adt_ops\n'
                                 /usr/bin/printf '\\t on\n'
                                 /bin/echo "WITH updated AS (
                                         UPDATE adt_task_locks
@@ -130,7 +127,7 @@ then
                                         RETURNING 1
                                 )
                                 SELECT COUNT(*) FROM updated;"
-                        } | "${pg_conn}" 2>/dev/null | /usr/bin/tr -d ' ' | /bin/grep -x '1')"
+                        } | ADT_DB_NAME="${ops_db}" "${pg_conn}" 2>/dev/null | /usr/bin/tr -d ' ' | /bin/grep -x '1')"
 
                         if [ "${renewed}" = "1" ]
                         then
@@ -140,10 +137,7 @@ then
                         fi
                         ;;
                 release)
-                        {
-                                /usr/bin/printf '\\c adt_ops\n'
-                                /bin/echo "DELETE FROM adt_task_locks WHERE task_name = '${safe_task}' AND locked_by = '${node_id}';"
-                        } | "${pg_conn}" >/dev/null 2>&1
+                        /bin/echo "DELETE FROM adt_task_locks WHERE task_name = '${safe_task}' AND locked_by = '${node_id}';" | ADT_DB_NAME="${ops_db}" "${pg_conn}" >/dev/null 2>&1
                         exit 0
                         ;;
                 *)
@@ -157,13 +151,13 @@ else
         case "${action}" in
                 acquire)
                         won="$(/bin/echo "
-                        INSERT INTO adt_ops.adt_task_locks (task_name, locked_by, acquired_at, expires_at)
+                        INSERT INTO adt_task_locks (task_name, locked_by, acquired_at, expires_at)
                         VALUES ('${safe_task}', '${node_id}', UNIX_TIMESTAMP(), UNIX_TIMESTAMP() + ${ttl})
                         ON DUPLICATE KEY UPDATE
                                 locked_by   = IF(expires_at < UNIX_TIMESTAMP(), VALUES(locked_by), locked_by),
                                 acquired_at = IF(expires_at < UNIX_TIMESTAMP(), VALUES(acquired_at), acquired_at),
                                 expires_at  = IF(expires_at < UNIX_TIMESTAMP(), VALUES(expires_at), expires_at);
-                        SELECT IF(ROW_COUNT() > 0, 1, 0);" | "${mysql_conn}" 2>/dev/null | /usr/bin/tr -d ' |+-' | /bin/grep -x '1')"
+                        SELECT IF(ROW_COUNT() > 0, 1, 0);" | ADT_DB_NAME="${ops_db}" "${mysql_conn}" 2>/dev/null | /usr/bin/tr -d ' |+-' | /bin/grep -x '1')"
 
                         if [ "${won}" = "1" ]
                         then
@@ -174,15 +168,15 @@ else
                         ;;
                 renew)
                         renewed="$(/bin/echo "
-                        UPDATE adt_ops.adt_task_locks
+                        UPDATE adt_task_locks
                         SET expires_at = UNIX_TIMESTAMP() + ${ttl}
                         WHERE task_name = '${safe_task}'
                           AND locked_by = '${node_id}'
                           AND expires_at >= UNIX_TIMESTAMP();
-                        SELECT COUNT(*) FROM adt_ops.adt_task_locks
+                        SELECT COUNT(*) FROM adt_task_locks
                         WHERE task_name = '${safe_task}'
                           AND locked_by = '${node_id}'
-                          AND expires_at >= UNIX_TIMESTAMP();" | "${mysql_conn}" 2>/dev/null | /usr/bin/tr -d ' |+-' | /bin/grep -x '1')"
+                          AND expires_at >= UNIX_TIMESTAMP();" | ADT_DB_NAME="${ops_db}" "${mysql_conn}" 2>/dev/null | /usr/bin/tr -d ' |+-' | /bin/grep -x '1')"
 
                         if [ "${renewed}" = "1" ]
                         then
@@ -192,7 +186,7 @@ else
                         fi
                         ;;
                 release)
-                        /bin/echo "DELETE FROM adt_ops.adt_task_locks WHERE task_name = '${safe_task}' AND locked_by = '${node_id}';" | "${mysql_conn}" >/dev/null 2>&1
+                        /bin/echo "DELETE FROM adt_task_locks WHERE task_name = '${safe_task}' AND locked_by = '${node_id}';" | ADT_DB_NAME="${ops_db}" "${mysql_conn}" >/dev/null 2>&1
                         exit 0
                         ;;
                 *)
@@ -201,4 +195,5 @@ else
                         ;;
         esac
 fi
+
 
