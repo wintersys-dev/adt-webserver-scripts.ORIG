@@ -5,12 +5,12 @@
 #: Date:        25/11/2026
 #: Version:     1.0
 #:
-#: Usage:       BackupFromCron.sh <periodicity>
+#: Usage:       BackupFromCron.sh <periodicity> <max_archives>
 #:              BackupFromCron.sh [-h|--help]
 #:
 #: Parameters:
 #:   $1         [Required] Backup periodicity tier (e.g. "hourly", "daily", "weekly", "monthly")
-#:
+#:   $2         [Required] Maximum number of archives to store in s3
 #: Environment:
 #:   HOME       Root directory of the server deployment toolkit
 #:
@@ -41,7 +41,7 @@
 ####################################################################################
 
 # Exit immediately if any command exits with a non-zero status
-#set -x
+set -x
 set -e
 
 # Render self-extracting help documentation when -h or --help is supplied
@@ -70,16 +70,16 @@ fi
 # Validate that the required backup periodicity argument was provided
 if [ -z "${1}" ]
 then
-        /bin/echo "Error: Backup periodicity, build_machine and max_archives arguments are required." >&2
-        /bin/echo "Usage: $0 <periodicity> <build_machine> <max_archives>" >&2
+        /bin/echo "Error: Backup periodicity max_archives arguments are required." >&2
+        /bin/echo "Usage: $0 <periodicity> <max_archives>" >&2
         exit 1
 fi
 
 periodicity="${1}"
-build_machine="${2}"
-max_archives="${3}"
+max_archives="${2}"
 
-# Verify and execute the webroot backup workflow
+build_machine="${build_machine:-}"
+
 backup_script="${HOME}/application/backup/Backup.sh"
 if [ ! -x "${backup_script}" ]
 then
@@ -88,7 +88,7 @@ then
 fi
 
 set +e
-"${backup_script}" "${periodicity}" "${build_machine}" "${max_archives}"
+"${backup_script}" "${periodicity}" "none" "${max_archives}"
 backup_exit_code="$?"
 set -e
 
