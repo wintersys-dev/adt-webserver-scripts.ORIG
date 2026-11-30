@@ -138,11 +138,7 @@ max_archives="${3}"
 
 if [ -z "${max_archives}" ]
 then
-        max_archives="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'MAXARCHIVES' 2>/dev/null || true)"
-fi
-if [ -z "${max_archives}" ]
-then
-        max_archives="5"
+        max_archives="10"
 fi
 
 case "${max_archives}" in
