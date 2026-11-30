@@ -276,13 +276,13 @@ fi
 /bin/rm -rf "${livebackup_dir}"
 
 # Prune rotated archives older than the most recent ${max_archives}
-archive_list="$("${datastore_ops}/ListFromDatastore.sh" "backup-webroot" "${backup_file}.ARCHIVE." "${bucket_suffix}" | /usr/bin/grep "^${backup_file}\.ARCHIVE\." | /usr/bin/sort -r)"
+archive_list="$("${datastore_ops}/ListFromDatastore.sh" "backup-webroot" "${backup_file}.ARCHIVE.*" "${bucket_suffix}" | /usr/bin/grep "^${backup_file}\.ARCHIVE\." | /usr/bin/sort -r)"
 
 archive_count="0"
 for old_archive in ${archive_list}
 do
         archive_count="$((archive_count + 1))"
-        if [ "${archive_count}" -gt "${max_archives}" ]
+        if [ "${archive_count}" -ge "${max_archives}" ]
         then
                 "${datastore_ops}/DeleteFromDatastore.sh" "backup-webroot" "${old_archive}" "distributed" "${bucket_suffix}"
         fi
