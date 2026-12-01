@@ -274,6 +274,7 @@ else
         /bin/rm -rf "${livebackup_dir:?}/"*
 fi
 
+backup_start_epoch="$(/usr/bin/date +%s)"
 backup_file="applicationsourcecode.tar.gz"
 archive_path="${livebackup_dir}/${backup_file}"
 
@@ -322,7 +323,7 @@ fi
 
 if [ "$("${HOME}/utilities/config/CheckConfigValue.sh" SYNCWEBROOTS:1)" = "1" ]
 then
-        "${HOME}/services/datastore/filesystems-sync/heavyweight/DeleteHistoricalAdditions.sh" "/var/www/html"
+        "${HOME}/services/datastore/filesystems-sync/heavyweight/DeleteHistoricalAdditions.sh" "/var/www/html" "webroot-sync" "${backup_start_epoch}"
 fi
 
 exit 0
