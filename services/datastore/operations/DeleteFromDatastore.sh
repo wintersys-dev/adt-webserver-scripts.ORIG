@@ -2,32 +2,11 @@
 #: Name:        DeleteFromDatastore.sh
 #: Purpose:     Context-aware S3 datastore object purging and distributed multi-node deletion utility.
 #: Author:      Peter Winter
-#: Date:        25/11/2026
+#: Date:        01/12/2026
 #: Version:     1.0
 #:
 #: Usage:       DeleteFromDatastore.sh <bucket_type> <file_to_delete> <mode> [additional_specifier]
 #:              DeleteFromDatastore.sh [-h|--help]
-#:
-#: Parameters:
-#:   $1         [Required] Target bucket classification type (e.g., ssl, config, asset, backup-web, backup-db, ad-hoc)
-#:   $2         [Required] File name or relative object path to delete within the target bucket
-#:   $3         [Required] Execution topology mode ("local" or "distributed")
-#:   $4         [Optional] Contextual tracking suffix or explicit bucket name for "ad-hoc" mode
-#:
-#: Environment:
-#:   HOME       Resolved automatically from /home/homedir.dat
-#:
-#: Dependencies:
-#:   - /home/homedir.dat
-#:   - ${HOME}/services/datastore/operations/ResolveBucketName.sh
-#:   - ${HOME}/utilities/config/ExtractBuildStyleValues.sh
-#:   - ${HOME}/utilities/config/ExtractConfigValue.sh
-#:   - ${HOME}/services/datastore/operations/<DATASTORETOOL>/PerformDeleteFromDatastore.sh
-#:   - External binaries: cat, echo, grep, cut, date, dirname, mkdir, awk, tr, wc
-#:
-#: Exit Codes:
-#:   0          Target datastore object deleted cleanly across local or distributed endpoints
-#:   1          Missing /home/homedir.dat, missing arguments, invalid mode, or missing/failed driver scripts
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -43,18 +22,15 @@
 # along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
 ####################################################################################
 
-# Exit immediately if any command exits with a non-zero status
 #set -x
 set -e
 
-# Render self-extracting help documentation when -h or --help is supplied
 if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
 then
         /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
         exit 0
 fi
 
-# Resolve the server toolkit root directory from /home/homedir.dat
 if [ -r /home/homedir.dat ]
 then
         HOME="$(/bin/cat /home/homedir.dat)"
@@ -63,9 +39,9 @@ else
         exit 1
 fi
 
-if [ ! -d ${HOME}/runtime/logs/datastore ]
+if [ ! -d "${HOME}/runtime/logs/datastore" ]
 then
-        /bin/mkdir -p ${HOME}/runtime/logs/datastore
+        /bin/mkdir -p "${HOME}/runtime/logs/datastore"
 fi
 
 LOG_FILE="${HOME}/runtime/logs/datastore/DeleteFromDatastore.log"
@@ -75,7 +51,6 @@ log_error()
         error_msg="[$(/bin/date '+%Y-%m-%d %H:%M:%S')] ERROR: ${1}"
         /bin/echo "${error_msg}" >&2
         
-        # Safe append to log file if write access is permitted
         if [ -w "${LOG_FILE}" ] || [ -w "$(/usr/bin/dirname "${LOG_FILE}")" ]
         then
                 /bin/echo "${error_msg}" >> "${LOG_FILE}"
@@ -94,11 +69,10 @@ file_to_delete="${2}"
 mode="${3}"
 additional_specifier="${4}"
 
-
 resolver_script="${HOME}/services/datastore/operations/ResolveBucketName.sh"
 if [ ! -f "${resolver_script}" ] || [ ! -x "${resolver_script}" ]
 then
-        status "Error: Bucket resolver script missing or not executable at ${resolver_script}"
+        /bin/echo "Error: Bucket resolver script missing or not executable at ${resolver_script}" >&2
         exit 1
 fi
 
@@ -127,3 +101,13 @@ else
         log_error "Invalid routine mode '${mode}'. Must be 'local' or 'distributed'."
         exit 1
 fi
+
+# Invalidate deleted entry and cached listings locally
+cache_script="${HOME}/services/datastore/operations/DatastoreCache.sh"
+if [ -x "${cache_script}" ]
+then
+        "${cache_script}" invalidate "${bucket_type}" "${file_to_delete}" "${additional_specifier}" || true
+fi
+
+exit 0
+
