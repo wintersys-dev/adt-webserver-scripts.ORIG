@@ -5,8 +5,31 @@
 #: Date:        01/12/2026
 #: Version:     1.0
 #:
-#: Usage:       FilesystemsSyncingController.sh "<execution_order>" "<target_directory>" "<bucket_type>"
+#: Usage:       FilesystemsSyncingController.sh "<target_directory>" "<bucket_type>"
 #:              FilesystemsSyncingController.sh [-h|--help]
+#:
+#: Parameters:
+#:   $1         [Required] Target filesystem directory (e.g. /var/www/html)
+#:   $2         [Required] Datastore bucket type (e.g. webroot-sync)
+#:
+#: Environment:
+#:   HOME       Resolved automatically from /home/homedir.dat
+#:
+#: Dependencies:
+#:   - /home/homedir.dat
+#:   - ${HOME}/utilities/remote/ManageTaskLock.sh
+#:   - ${HOME}/services/datastore/config/wrapper/ListFromDatastore.sh
+#:   - ${HOME}/services/datastore/operations/MountDatastore.sh
+#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/ProcessIncomingHistoricalFilesystemUpdates.sh
+#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/WatchOutgoingFilesystemUpdates.sh
+#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/ProcessIncomingFilesystemUpdates.sh
+#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/HousekeepAdditionsSyncing.sh
+#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/HousekeepDeletionsSyncing.sh
+#:   - External binaries: cat, echo, grep, cut, sed, awk, date, mkdir, rm, touch, hostname, kill, nohup
+#:
+#: Exit Codes:
+#:   0          Sync cycle completed cleanly or skipped safely due to active lock/uninstalled state
+#:   1          Missing arguments or missing toolkit root configuration
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -23,11 +46,6 @@
 ####################################################################################
 
 #set -x
-##################REMOVE THIS
-if [ ! -f /usr/bin/inotifywait ] 
-then
-apt-get install -y inotify-tools
-fi
 
 if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
 then
@@ -44,13 +62,12 @@ else
         exit 1
 fi
 
-execution_order="${1}"
-target_directory="${2}"
-bucket_type="${3}"
+target_directory="${1}"
+bucket_type="${2}"
 
-if [ -z "${execution_order}" ] || [ -z "${target_directory}" ] || [ -z "${bucket_type}" ]
+if [ -z "${target_directory}" ] || [ -z "${bucket_type}" ]
 then
-        /bin/echo "Usage: $0 <execution_order> <target_directory> <bucket_type>" >&2
+        /bin/echo "Usage: $0 <target_directory> <bucket_type>" >&2
         exit 1
 fi
 
@@ -125,55 +142,58 @@ fi
 bucket_specifier="$(/bin/echo "${target_directory}" | /bin/sed 's:/:-:g')"
 "${HOME}/services/datastore/operations/MountDatastore.sh" "${bucket_type}" "distributed" "${bucket_specifier}"
 
+# Replay historical updates first if needed before starting outgoing watcher
 if [ "${historical}" = "1" ]
 then
         "${heavyweight_dir}/ProcessIncomingHistoricalFilesystemUpdates.sh" "${target_directory}" "${bucket_type}"
-else
-        # Verify all configured DIRECTORIES_TO_MOUNT under target_directory are mounted before starting watcher
-        mounts_ready="1"
-        dirs_to_mount="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'DIRECTORIES_TO_MOUNT' 2>/dev/null | /usr/bin/tr ':' ' ' || true)"
+fi
 
-        for raw_dir in ${dirs_to_mount}
-        do
-                [ -z "${raw_dir}" ] && continue
-                case "${raw_dir}" in
-                        /*) full_mount_path="${raw_dir%/}" ;;
-                        *)  full_mount_path="${target_directory}/${raw_dir#/}"
-                            full_mount_path="${full_mount_path%/}" ;;
-                esac
+# Verify all configured DIRECTORIES_TO_MOUNT under target_directory are mounted before starting watcher
+mounts_ready="1"
+dirs_to_mount="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'DIRECTORIES_TO_MOUNT' 2>/dev/null | /usr/bin/tr ':' ' ' || true)"
 
-                # Only enforce mount check for paths located inside target_directory
-                case "${full_mount_path}" in
-                        "${target_directory}"/*)
-                                if ! /usr/bin/awk -v m="${full_mount_path}" '$2 == m { found=1 } END { exit !found }' /proc/mounts
-                                then
-                                        mounts_ready="0"
-                                        break
-                                fi
-                                ;;
-                esac
-        done
+for raw_dir in ${dirs_to_mount}
+do
+        [ -z "${raw_dir}" ] && continue
+        case "${raw_dir}" in
+                /*) full_mount_path="${raw_dir%/}" ;;
+                *)  full_mount_path="${target_directory}/${raw_dir#/}"
+                    full_mount_path="${full_mount_path%/}" ;;
+        esac
 
-        if [ "${mounts_ready}" = "1" ]
-        then
-                watcher_pid_file="${sync_dir}/.watcher.pid"
-                watcher_alive="0"
-
-                if [ -f "${watcher_pid_file}" ]
-                then
-                        watcher_pid="$(/bin/cat "${watcher_pid_file}" 2>/dev/null || true)"
-                        if [ -n "${watcher_pid}" ] && /bin/kill -0 "${watcher_pid}" 2>/dev/null
+        case "${full_mount_path}" in
+                "${target_directory}"/*)
+                        if ! /usr/bin/awk -v m="${full_mount_path}" '$2 == m { found=1 } END { exit !found }' /proc/mounts
                         then
-                                watcher_alive="1"
+                                mounts_ready="0"
+                                break
                         fi
-                fi
+                        ;;
+        esac
+done
 
-                if [ "${watcher_alive}" = "0" ]
+if [ "${mounts_ready}" = "1" ]
+then
+        watcher_pid_file="${sync_dir}/.watcher.pid"
+        watcher_alive="0"
+
+        if [ -f "${watcher_pid_file}" ]
+        then
+                watcher_pid="$(/bin/cat "${watcher_pid_file}" 2>/dev/null || true)"
+                if [ -n "${watcher_pid}" ] && /bin/kill -0 "${watcher_pid}" 2>/dev/null
                 then
-                        /usr/bin/nohup "${heavyweight_dir}/WatchOutgoingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}" >/dev/null 2>&1 &
+                        watcher_alive="1"
                 fi
         fi
 
+        if [ "${watcher_alive}" = "0" ]
+        then
+                /usr/bin/nohup "${heavyweight_dir}/WatchOutgoingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}" >/dev/null 2>&1 &
+        fi
+fi
+
+if [ "${historical}" = "0" ]
+then
         "${heavyweight_dir}/ProcessIncomingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}"
 fi
 
