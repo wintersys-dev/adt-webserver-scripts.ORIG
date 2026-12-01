@@ -1,9 +1,9 @@
 #!/bin/sh
 #: Name:        ProcessIncomingFilesystemUpdates.sh
-#: Purpose:     Downloads and applies incoming filesystem addition and deletion deltas from peer webservers.
+#: Purpose:     Downloads and applies incoming filesystem addition, symlink, and recursive directory deletion deltas from peer webservers.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
-#: Version:     1.0
+#: Version:     2.0
 #:
 #: Usage:       ProcessIncomingFilesystemUpdates.sh "<target_directory>" "<bucket_type>"
 #:              ProcessIncomingFilesystemUpdates.sh [-h|--help]
@@ -58,17 +58,13 @@ incoming_guard="${sync_base}/${bucket_type}/.applying_incoming"
 
 trap '/bin/rm -f "${incoming_guard}"' EXIT INT TERM
 
-# Process incoming deletions first
 deletions="$("${datastore_ops}/ListFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}/deletions/" "${target_directory}" | /usr/bin/awk -F'/' '{print $NF}' | /usr/bin/tr -d ' \r' | /usr/bin/sort -t'-' -k2,2n || true)"
 
 if [ -n "${deletions}" ]
 then
         for deletion in ${deletions}
         do
-                if [ ! -f "${in_del_dir}/processed/${deletion}" ]
-                then
-                        "${datastore_ops}/GetFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}/deletions/${deletion}" "${in_del_dir}" "${target_directory}"
-                fi
+                [ -f "${in_del_dir}/processed/${deletion}" ] || "${datastore_ops}/GetFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}/deletions/${deletion}" "${in_del_dir}" "${target_directory}"
         done
 
         audit_header="0"
@@ -97,12 +93,29 @@ then
                                 /bin/cat "${archive_path}"
                         } >> "${audit_dir}/deletions.log"
 
-                        while IFS= read -r del_file
+                        while IFS= read -r del_entry
                         do
-                                if [ -n "${del_file}" ] && [ -f "${del_file}" ]
-                                then
-                                        /bin/rm -f "${del_file}"
-                                fi
+                                [ -z "${del_entry}" ] && continue
+                                case "${del_entry}" in
+                                        DIR:*)
+                                                del_dir="${del_entry#DIR:}"
+                                                del_dir="${del_dir%/}"
+                                                case "${del_dir}" in
+                                                        "${target_directory}"/*)
+                                                                if [ -d "${del_dir}" ] && [ ! -L "${del_dir}" ]
+                                                                then
+                                                                        /bin/rm -rf "${del_dir}"
+                                                                fi
+                                                                ;;
+                                                esac
+                                                ;;
+                                        "${target_directory}"/*)
+                                                if [ -L "${del_entry}" ] || [ -f "${del_entry}" ]
+                                                then
+                                                        /bin/rm -f "${del_entry}"
+                                                fi
+                                                ;;
+                                esac
                         done < "${archive_path}"
                 fi
                 /bin/mv -f "${archive_path}" "${in_del_dir}/processed/${archive}"
@@ -112,17 +125,13 @@ then
         /bin/rm -f "${incoming_guard}"
 fi
 
-# Process incoming additions and modifications
 additions="$("${datastore_ops}/ListFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}/additions/" "${target_directory}" | /usr/bin/awk -F'/' '{print $NF}' | /usr/bin/tr -d ' \r' | /usr/bin/sort -t'-' -k2,2n || true)"
 
 if [ -n "${additions}" ]
 then
         for addition in ${additions}
         do
-                if [ ! -f "${in_add_dir}/processed/${addition}" ]
-                then
-                        "${datastore_ops}/GetFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}/additions/${addition}" "${in_add_dir}" "${target_directory}"
-                fi
+                [ -f "${in_add_dir}/processed/${addition}" ] || "${datastore_ops}/GetFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}/additions/${addition}" "${in_add_dir}" "${target_directory}"
         done
 
         audit_header="0"
@@ -151,10 +160,8 @@ then
                                 /usr/bin/tar -tzf "${archive_path}" | /bin/sed 's:^:/:g'
                         } >> "${audit_dir}/additions.log"
 
-                        # Force www-data:www-data ownership unconditionally during extraction
                         /usr/bin/tar -xzf "${archive_path}" -C / --no-same-owner --owner=www-data --group=www-data
 
-                        # Enforce default www-data:www-data and 644/755 permissions on every extracted entry and all intermediate parent directories
                         /usr/bin/tar -tzf "${archive_path}" | while IFS= read -r rel_entry
                         do
                                 rel_clean="${rel_entry#./}"
@@ -163,13 +170,12 @@ then
                                 [ -z "${rel_clean}" ] && continue
 
                                 abs_entry="/${rel_clean}"
+                                [ "${abs_entry}" = "${target_directory}" ] && continue
 
-                                if [ "${abs_entry}" = "${target_directory}" ]
+                                if [ -L "${abs_entry}" ]
                                 then
-                                        continue
-                                fi
-
-                                if [ -d "${abs_entry}" ]
+                                        /bin/chown -h www-data:www-data "${abs_entry}"
+                                elif [ -d "${abs_entry}" ]
                                 then
                                         /bin/chown www-data:www-data "${abs_entry}"
                                         /bin/chmod 755 "${abs_entry}"
@@ -205,4 +211,5 @@ then
 fi
 
 exit 0
+
 
