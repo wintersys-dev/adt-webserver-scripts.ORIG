@@ -1,36 +1,12 @@
 #!/bin/sh
 #: Name:        FilesystemsSyncingController.sh
-#: Purpose:     Orchestrates historical recovery, real-time inotifywait outgoing watcher supervision, incoming delta syncs, and S3 housekeeping.
+#: Purpose:     Orchestrates historical recovery, mount-gated inotifywait watcher supervision, incoming delta syncs, and S3 housekeeping.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
-#: Version:     3.0
+#: Version:     1.0
 #:
 #: Usage:       FilesystemsSyncingController.sh "<execution_order>" "<target_directory>" "<bucket_type>"
 #:              FilesystemsSyncingController.sh [-h|--help]
-#:
-#: Parameters:
-#:   $1         [Required] Execution order identifier
-#:   $2         [Required] Target filesystem directory (e.g. /var/www/html)
-#:   $3         [Required] Datastore bucket type (e.g. webroot-sync)
-#:
-#: Environment:
-#:   HOME       Resolved automatically from /home/homedir.dat
-#:
-#: Dependencies:
-#:   - /home/homedir.dat
-#:   - ${HOME}/utilities/remote/ManageTaskLock.sh
-#:   - ${HOME}/services/datastore/config/wrapper/ListFromDatastore.sh
-#:   - ${HOME}/services/datastore/operations/MountDatastore.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/ProcessIncomingHistoricalFilesystemUpdates.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/WatchOutgoingFilesystemUpdates.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/ProcessIncomingFilesystemUpdates.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/HousekeepAdditionsSyncing.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/HousekeepDeletionsSyncing.sh
-#:   - External binaries: cat, echo, grep, cut, sed, awk, date, mkdir, rm, touch, hostname, kill, nohup
-#:
-#: Exit Codes:
-#:   0          Sync cycle completed cleanly or skipped safely due to active lock/uninstalled state
-#:   1          Missing arguments or missing toolkit root configuration
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -148,22 +124,49 @@ if [ "${historical}" = "1" ]
 then
         "${heavyweight_dir}/ProcessIncomingHistoricalFilesystemUpdates.sh" "${target_directory}" "${bucket_type}"
 else
-        # Supervise the real-time inotifywait outgoing watcher (restart if not running)
-        watcher_pid_file="${sync_dir}/.watcher.pid"
-        watcher_alive="0"
+        # Verify all configured DIRECTORIES_TO_MOUNT under target_directory are mounted before starting watcher
+        mounts_ready="1"
+        dirs_to_mount="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'DIRECTORIES_TO_MOUNT' 2>/dev/null | /usr/bin/tr ':' ' ' || true)"
 
-        if [ -f "${watcher_pid_file}" ]
+        for raw_dir in ${dirs_to_mount}
+        do
+                [ -z "${raw_dir}" ] && continue
+                case "${raw_dir}" in
+                        /*) full_mount_path="${raw_dir%/}" ;;
+                        *)  full_mount_path="${target_directory}/${raw_dir#/}"
+                            full_mount_path="${full_mount_path%/}" ;;
+                esac
+
+                # Only enforce mount check for paths located inside target_directory
+                case "${full_mount_path}" in
+                        "${target_directory}"/*)
+                                if ! /usr/bin/awk -v m="${full_mount_path}" '$2 == m { found=1 } END { exit !found }' /proc/mounts
+                                then
+                                        mounts_ready="0"
+                                        break
+                                fi
+                                ;;
+                esac
+        done
+
+        if [ "${mounts_ready}" = "1" ]
         then
-                watcher_pid="$(/bin/cat "${watcher_pid_file}" 2>/dev/null || true)"
-                if [ -n "${watcher_pid}" ] && /bin/kill -0 "${watcher_pid}" 2>/dev/null
+                watcher_pid_file="${sync_dir}/.watcher.pid"
+                watcher_alive="0"
+
+                if [ -f "${watcher_pid_file}" ]
                 then
-                        watcher_alive="1"
+                        watcher_pid="$(/bin/cat "${watcher_pid_file}" 2>/dev/null || true)"
+                        if [ -n "${watcher_pid}" ] && /bin/kill -0 "${watcher_pid}" 2>/dev/null
+                        then
+                                watcher_alive="1"
+                        fi
                 fi
-        fi
 
-        if [ "${watcher_alive}" = "0" ]
-        then
-                /usr/bin/nohup "${heavyweight_dir}/WatchOutgoingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}" >/dev/null 2>&1 &
+                if [ "${watcher_alive}" = "0" ]
+                then
+                        /usr/bin/nohup "${heavyweight_dir}/WatchOutgoingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}" >/dev/null 2>&1 &
+                fi
         fi
 
         "${heavyweight_dir}/ProcessIncomingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}"
@@ -179,3 +182,4 @@ then
 fi
 
 exit 0
+
