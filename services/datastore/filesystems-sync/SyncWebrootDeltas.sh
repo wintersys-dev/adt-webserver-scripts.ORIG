@@ -3,7 +3,7 @@
 #: Purpose:     Captures local webroot deltas via rsync, uploads archives to S3, indexes them atomically in adt_ops, and replays ordered peer deltas.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
-#: Version:     1.2
+#: Version:     1.4
 #:
 #: Usage:       SyncWebrootDeltas.sh <sync|housekeep> "<target_directory>" [bucket_type]
 #:              SyncWebrootDeltas.sh [-h|--help]
@@ -21,8 +21,7 @@
 # You should have received a copy of the GNU General Public License
 # along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
 ####################################################################################
-#set -x
-set -e
+
 if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
 then
         /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
@@ -88,17 +87,16 @@ then
         if "${lock_script}" acquire "${hk_lock}" 120
         then
                 cutoff="$(( $(/usr/bin/date +%s) - 604800 ))"
-                old_keys="$(/bin/echo "SELECT s3_key FROM adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff};" | run_sql || true)"
+                old_keys="$(run_sql "SELECT s3_key FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff};" || true)"
                 for s3_k in ${old_keys}
                 do
                         [ -n "${s3_k}" ] && "${datastore_ops}/DeleteFromDatastore.sh" "${bucket_type}" "${s3_k}" "distributed" "${target_directory}" || true
                 done
-                /bin/echo "DELETE FROM adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff};" | run_sql >/dev/null || true
+                run_sql "DELETE FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff};" >/dev/null || true
                 "${lock_script}" release "${hk_lock}" || true
         fi
         exit 0
 fi
-
 node_lock="fs-idx-sync-${node_id}-${bucket_type}"
 if ! "${lock_script}" acquire "${node_lock}" 180
 then
@@ -115,12 +113,13 @@ last_id="0"
 case "${last_id}" in ''|*[!0-9]*) last_id="0" ;; esac
 
 rows_file="${sync_dir}/.pending_rows.$$"
-/bin/echo "SELECT id, source_ip, op_type, s3_key FROM adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND id > ${last_id} ORDER BY id ASC;" | run_sql > "${rows_file}"
+run_sql "SELECT id, source_ip, op_type, s3_key FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND id > ${last_id} ORDER BY id ASC;" > "${rows_file}"
 
 if [ -s "${rows_file}" ]
 then
         max_id="${last_id}"
-        while IFS='     ' read -r row_id src_ip op_type s3_key
+        tab_char="$(/usr/bin/printf '\t')"
+        while IFS="${tab_char}" read -r row_id src_ip op_type s3_key
         do
                 [ -z "${row_id}" ] && continue
                 max_id="${row_id}"
@@ -162,27 +161,43 @@ then
                 then
                         /usr/bin/tar -xzf "${local_pkg}" -C / --no-same-owner --owner=www-data --group=www-data
                         /usr/bin/tar -tzf "${local_pkg}" | while IFS= read -r rel_entry
-                do
-                        rel_clean="${rel_entry#./}"
-                        rel_clean="${rel_clean#/}"
-                        rel_clean="${rel_clean%/}"
-                        [ -z "${rel_clean}" ] && continue
-                        abs_entry="/${rel_clean}"
-                        [ "${abs_entry}" = "${target_directory}" ] || [ "${abs_entry}" = "${target_directory}1" ] && continue
+                        do
+                                rel_clean="${rel_entry#./}"
+                                rel_clean="${rel_clean#/}"
+                                rel_clean="${rel_clean%/}"
+                                [ -z "${rel_clean}" ] && continue
+                                abs_entry="/${rel_clean}"
+                                [ "${abs_entry}" = "${target_directory}" ] || [ "${abs_entry}" = "${target_directory}1" ] && continue
 
-                        if [ -L "${abs_entry}" ]
-                        then
-                                /bin/chown -h www-data:www-data "${abs_entry}"
-                        elif [ -d "${abs_entry}" ]
-                        then
-                                /bin/chown www-data:www-data "${abs_entry}"
-                                /bin/chmod 755 "${abs_entry}"
-                        elif [ -f "${abs_entry}" ]
-                        then
-                                /bin/chown www-data:www-data "${abs_entry}"
-                                /bin/chmod 644 "${abs_entry}"
-                        fi
-                done
+                                if [ -L "${abs_entry}" ]
+                                then
+                                        /bin/chown -h www-data:www-data "${abs_entry}"
+                                elif [ -d "${abs_entry}" ]
+                                then
+                                        /bin/chown www-data:www-data "${abs_entry}"
+                                        /bin/chmod 755 "${abs_entry}"
+                                elif [ -f "${abs_entry}" ]
+                                then
+                                        /bin/chown www-data:www-data "${abs_entry}"
+                                        /bin/chmod 644 "${abs_entry}"
+                                fi
+
+                                parent_dir="$(/usr/bin/dirname "${abs_entry}")"
+                                while [ -n "${parent_dir}" ] && [ "${parent_dir}" != "/" ] && [ "${parent_dir}" != "${target_directory}" ] && [ "${parent_dir}" != "${target_directory}1" ]
+                                do
+                                        case "${parent_dir}" in
+                                                "${target_directory}"/*|"${target_directory}1"/*)
+                                                        if [ -d "${parent_dir}" ]
+                                                        then
+                                                                /bin/chown www-data:www-data "${parent_dir}"
+                                                                /bin/chmod 755 "${parent_dir}"
+                                                        fi
+                                                        ;;
+                                                *) break ;;
+                                        esac
+                                        parent_dir="$(/usr/bin/dirname "${parent_dir}")"
+                                done
+                        done
                 fi
                 /bin/rm -f "${local_pkg}"
         done < "${rows_file}"
@@ -190,7 +205,6 @@ then
         /bin/echo "${max_id}" > "${last_id_file}"
 fi
 /bin/rm -f "${rows_file}"
-
 # STEP 2: Diff local webroot against shadow tree via rsync, upload delta to S3, then INSERT index row into adt_ops
 shadow_dir="${target_directory}1"
 rsync_excludes="${out_dir}/.excludes.$$"
@@ -260,7 +274,7 @@ if [ -s "${del_log}" ]
 then
         del_key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${del_log}")"
         "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${del_log}" "filesystem-sync/${bucket_type}/" "distributed" "no" "${target_directory}"
-        /bin/echo "INSERT INTO adt_filesystem_delta_index (bucket_type, source_ip, op_type, s3_key, created_epoch) VALUES ('${bucket_type}', '${machine_ip}', 'DEL', '${del_key}', ${now_ts});" | run_sql >/dev/null
+        run_sql "INSERT INTO adt_ops.adt_filesystem_delta_index (bucket_type, source_ip, op_type, s3_key, created_epoch) VALUES ('${bucket_type}', '${machine_ip}', 'DEL', '${del_key}', ${now_ts});" >/dev/null
 fi
 /bin/rm -f "${del_log}"
 
@@ -269,9 +283,10 @@ then
         /usr/bin/tar --no-recursion -czf "${add_tar}" -T "${add_list}"
         add_key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${add_tar}")"
         "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${add_tar}" "filesystem-sync/${bucket_type}/" "distributed" "no" "${target_directory}"
-        /bin/echo "INSERT INTO adt_filesystem_delta_index (bucket_type, source_ip, op_type, s3_key, created_epoch) VALUES ('${bucket_type}', '${machine_ip}', 'ADD', '${add_key}', ${now_ts});" | run_sql >/dev/null
+        run_sql "INSERT INTO adt_ops.adt_filesystem_delta_index (bucket_type, source_ip, op_type, s3_key, created_epoch) VALUES ('${bucket_type}', '${machine_ip}', 'ADD', '${add_key}', ${now_ts});" >/dev/null
 fi
 /bin/rm -f "${add_list}" "${add_tar}"
 
 exit 0
+
 
