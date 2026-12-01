@@ -3,9 +3,9 @@
 #: Purpose:     Lightweight inotifywait trigger that invokes SyncWebrootWithRclone.sh 2 seconds after local webroot changes.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
-#: Version:     1.1
+#: Version:     1.2
 #:
-#: Usage:       WatchWebrootWithRclone.sh "<target_directory>"
+#: Usage:       WatchWebrootWithRclone.sh "<target_directory>" [bucket_type]
 ###################################################################################
 
 if [ -r /home/homedir.dat ]
@@ -17,12 +17,14 @@ else
 fi
 
 target_directory="${1%/}"
+bucket_type="${2:-webroot-sync}"
 [ -z "${target_directory}" ] && exit 1
 
 dir_slug="$(/bin/echo "${target_directory#/}" | /usr/bin/tr '[:upper:]' '[:lower:]' | /bin/sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-//; s/-$//')"
 sync_dir="${HOME}/runtime/filesystem_sync/${dir_slug}"
 pid_file="${sync_dir}/.rclone_watcher.pid"
 last_event_file="${sync_dir}/.last_rclone_event"
+applying_guard="${sync_dir}/.applying_sync"
 /bin/mkdir -p "${sync_dir}"
 
 if [ -f "${pid_file}" ]
@@ -49,14 +51,14 @@ done
         while true
         do
                 /bin/sleep 1
-                if [ -f "${last_event_file}" ]
+                if [ -f "${last_event_file}" ] && [ ! -f "${applying_guard}" ]
                 then
                         now_ts="$(/usr/bin/date +%s)"
                         last_ts="$(/bin/cat "${last_event_file}" 2>/dev/null || /bin/echo "${now_ts}")"
                         if [ "$((now_ts - last_ts))" -ge 2 ]
                         then
                                 /bin/rm -f "${last_event_file}"
-                                "${HOME}/services/datastore/filesystems-sync/SyncWebrootWithRclone.sh" "${target_directory}" >/dev/null 2>&1
+                                "${HOME}/services/datastore/filesystems-sync/SyncWebrootWithRclone.sh" "${target_directory}" "${bucket_type}" >/dev/null 2>&1
                         fi
                 fi
         done
@@ -71,5 +73,9 @@ else
         /usr/bin/inotifywait -m -r -q -e create -e close_write -e moved_to -e moved_from -e delete "${target_directory}"
 fi | while IFS= read -r _ignored_event
 do
-        /bin/date +%s > "${last_event_file}"
+        if [ ! -f "${applying_guard}" ]
+        then
+                /bin/date +%s > "${last_event_file}"
+        fi
 done
+
