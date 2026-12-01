@@ -1,0 +1,185 @@
+#!/bin/sh
+#: Name:        SyncWebrootDeltas.sh
+#: Purpose:     Captures local webroot deltas via rsync, uploads archives to S3, indexes them atomically in adt_ops, and replays ordered peer deltas.
+#: Author:      Peter Winter
+#: Date:        01/12/2026
+#: Version:     1.0
+#:
+#: Usage:       SyncWebrootDeltas.sh <sync|housekeep> "<target_directory>" [bucket_type]
+#:              SyncWebrootDeltas.sh [-h|--help]
+###################################################################################
+# License Agreement:
+# This file is part of The Wintersys Agile Deployment Toolkit.
+# The Agile Deployment Toolkit is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+# The Agile Deployment Toolkit is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+# You should have received a copy of the GNU General Public License
+# along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
+####################################################################################
+
+if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
+then
+        /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
+        exit 0
+fi
+
+if [ -r /home/homedir.dat ]
+then
+        HOME="$(/bin/cat /home/homedir.dat)"
+        export HOME
+else
+        /bin/echo "Error: /home/homedir.dat missing" >&2
+        exit 1
+fi
+
+mode="${1}"
+target_directory="${2%/}"
+bucket_type="${3:-webroot-sync}"
+
+if [ -z "${mode}" ] || [ -z "${target_directory}" ]
+then
+        /bin/echo "Usage: $0 <sync|housekeep> <target_directory> [bucket_type]" >&2
+        exit 1
+fi
+
+datastore_ops="${HOME}/services/datastore/operations"
+extract_val="${HOME}/utilities/config/ExtractConfigValue.sh"
+lock_script="${HOME}/utilities/remote/ManageTaskLock.sh"
+machine_ip="$("${HOME}/utilities/processing/GetIP.sh")"
+node_id="$(/bin/hostname)"
+
+if [ -z "$("${datastore_ops}/ListFromDatastore.sh" "config" "INSTALLED_SUCCESSFULLY")" ]
+then
+        exit 0
+fi
+
+db_type="$("${extract_val}" 'DATABASE_INSTALLATION_TYPE' 2>/dev/null || true)"
+dbaas_type="$("${extract_val}" 'DATABASE_DBaaS_INSTALLATION_TYPE' 2>/dev/null || true)"
+db_engine="mysql"
+case "${db_type}:${dbaas_type}" in
+        *Postgres*|*postgres*) db_engine="postgres" ;;
+esac
+
+run_sql() {
+        if [ "${db_engine}" = "postgres" ]
+        then
+                "${HOME}/utilities/remote/ConnectToRemotePostgres.sh" -d adt_ops -t -A -F '	'
+        else
+                "${HOME}/utilities/remote/ConnectToRemoteMySQL.sh" -D adt_ops -N -B
+        fi
+}
+
+sync_dir="${HOME}/runtime/filesystem_sync/${bucket_type}"
+out_dir="${sync_dir}/outgoing"
+in_dir="${sync_dir}/incoming"
+last_id_file="${sync_dir}/.last_applied_id"
+/bin/mkdir -p "${out_dir}" "${in_dir}"
+
+if [ "${mode}" = "housekeep" ]
+then
+        hk_lock="fs-idx-housekeep-${bucket_type}"
+        if "${lock_script}" acquire "${hk_lock}" 120
+        then
+                cutoff="$(( $(/usr/bin/date +%s) - 604800 ))"
+                old_keys="$(/bin/echo "SELECT s3_key FROM adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff};" | run_sql || true)"
+                for s3_k in ${old_keys}
+                do
+                        [ -n "${s3_k}" ] && "${datastore_ops}/DeleteFromDatastore.sh" "${bucket_type}" "${s3_k}" "distributed" "${target_directory}" || true
+                done
+                /bin/echo "DELETE FROM adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff};" | run_sql >/dev/null || true
+                "${lock_script}" release "${hk_lock}" || true
+        fi
+        exit 0
+fi
+
+node_lock="fs-idx-sync-${node_id}-${bucket_type}"
+if ! "${lock_script}" acquire "${node_lock}" 180
+then
+        exit 0
+fi
+trap '"${lock_script}" release "${node_lock}" || true' EXIT INT TERM
+
+bucket_specifier="$(/bin/echo "${target_directory}" | /bin/sed 's:/:-:g')"
+"${datastore_ops}/MountDatastore.sh" "${bucket_type}" "distributed" "${bucket_specifier}"
+
+# STEP 1: Pull and apply all peer deltas with id > last_applied_id in strict DB commit order
+last_id="0"
+[ -f "${last_id_file}" ] && last_id="$(/bin/cat "${last_id_file}" 2>/dev/null || /bin/echo "0")"
+case "${last_id}" in ''|*[!0-9]*) last_id="0" ;; esac
+
+rows_file="${sync_dir}/.pending_rows.$$"
+/bin/echo "SELECT id, source_ip, op_type, s3_key FROM adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND id > ${last_id} ORDER BY id ASC;" | run_sql > "${rows_file}"
+
+if [ -s "${rows_file}" ]
+then
+        max_id="${last_id}"
+        while IFS='	' read -r row_id src_ip op_type s3_key
+        do
+                [ -z "${row_id}" ] && continue
+                max_id="${row_id}"
+                [ "${src_ip}" = "${machine_ip}" ] && continue
+
+                fname="$(/usr/bin/basename "${s3_key}")"
+                local_pkg="${in_dir}/${fname}"
+                "${datastore_ops}/GetFromDatastore.sh" "${bucket_type}" "${s3_key}" "${in_dir}" "${target_directory}"
+                [ -f "${local_pkg}" ] || exit 1
+
+                if [ "${op_type}" = "DEL" ]
+                then
+                        while IFS= read -r del_entry
+                        do
+                                [ -z "${del_entry}" ] && continue
+                                case "${del_entry}" in
+                                        DIR:*)
+                                                del_dir="${del_entry#DIR:}"
+                                                del_dir="${del_dir%/}"
+                                                case "${del_dir}" in
+                                                        "${target_directory}"/*) [ -d "${del_dir}" ] && [ ! -L "${del_dir}" ] && /bin/rm -rf "${del_dir}" ;;
+                                                esac
+                                                ;;
+                                        "${target_directory}"/*)
+                                                if [ -L "${del_entry}" ] || [ -f "${del_entry}" ]
+                                                then
+                                                        /bin/rm -f "${del_entry}"
+                                                fi
+                                                ;;
+                                esac
+                        done < "${local_pkg}"
+                        /usr/bin/find "${target_directory}" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+                elif [ "${op_type}" = "ADD" ]
+                then
+                        /usr/bin/tar -xzf "${local_pkg}" -C / --no-same-owner --owner=www-data --group=www-data
+                        /usr/bin/tar -tzf "${local_pkg}" | while IFS= read -r rel_entry
+                        do
+                                rel_clean="${rel_entry#./}"
+                                rel_clean="${rel_clean#/}"
+                                rel_clean="${rel_clean%/}"
+                                [ -z "${rel_clean}" ] && continue
+                                abs_entry="/${rel_clean}"
+                                [ "${abs_entry}" = "${target_directory}" ] && continue
+
+                                if [ -L "${abs_entry}" ]
+                                then
+                                        /bin/chown -h www-data:www-data "${abs_entry}"
+                                elif [ -d "${abs_entry}" ]
+                                then
+                                        /bin/chown www-data:www-data "${abs_entry}"
+                                        /bin/chmod 755 "${abs_entry}"
+                                elif [ -f "${abs_entry}" ]
+                                then
+                                        /bin/chown www-data:www-data "${abs_entry}"
+                                        /bin/chmod 644 "${abs_entry}"
+                                fi
+                        done
+                fi
+                /bin/rm -f "${local_pkg}"
+        done < "${rows_file}"
+
+        /bin/echo "${max_id}" > "${last_id_file}"
+fi
+/bin/rm -f "${rows_file}"
