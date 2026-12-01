@@ -40,8 +40,15 @@ else
 fi
 
 target_directory="${1}"
-bucket_type="${2:-sync-webroot}"
+bucket_type="${2}"
 cutoff_epoch="${3:-$(/usr/bin/date +%s)}"
+
+if [ -z "${target_directory}" ] || [ -z "${bucket_type}" ]
+then
+        /bin/echo "Usage: $0 <target_directory> <bucket_type> [backup_start_epoch]" >&2
+        exit 1
+fi
+
 datastore_ops="${HOME}/services/datastore/operations"
 
 historical_additions="$("${datastore_ops}/ListFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}/historical/additions/" "${target_directory}" | /usr/bin/awk -F'/' '{print $NF}' | /usr/bin/tr -d ' \r' || true)"
@@ -81,4 +88,5 @@ do
 done
 
 exit 0
+
 
