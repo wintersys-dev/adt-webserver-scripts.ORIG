@@ -1,6 +1,6 @@
-#!/bin/sh
+#!/bin/bash
 #: Name:        WatchOutgoingFilesystemUpdates.sh
-#: Purpose:     Event-driven inotifywait watcher that batches real-time webroot changes into S3 deltas without a shadow directory.
+#: Purpose:     Event-driven inotifywait watcher that batches real-time webroot changes into S3 deltas while excluding S3 asset mounts.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
 #: Version:     1.0
@@ -37,7 +37,7 @@ else
         exit 1
 fi
 
-target_directory="${1}"
+target_directory="${1%/}"
 bucket_type="${2}"
 
 if [ -z "${target_directory}" ] || [ -z "${bucket_type}" ]
@@ -55,6 +55,7 @@ fi
 machine_ip="$("${HOME}/utilities/processing/GetIP.sh")"
 sync_base="${HOME}/runtime/filesystem_sync/${bucket_type}"
 sync_out_dir="${sync_base}/outgoing"
+exclude_file="${sync_out_dir}/exclusion_list.dat"
 incoming_guard="${sync_base}/.applying_incoming"
 event_queue="${sync_out_dir}/.event_queue.log"
 pid_file="${sync_base}/.watcher.pid"
@@ -74,6 +75,59 @@ fi
 /bin/echo "$$" > "${pid_file}"
 trap '/bin/rm -f "${pid_file}" "${event_queue}"' EXIT INT TERM
 
+# Build combined exclusion regex from DIRECTORIES_TO_MOUNT, exclusion_list.dat, and /proc/mounts
+exclude_regex=""
+append_exclude() {
+        pat="${1}"
+        [ -z "${pat}" ] && return 0
+        if [ -n "${exclude_regex}" ]
+        then
+                exclude_regex="${exclude_regex}|${pat}"
+        else
+                exclude_regex="${pat}"
+        fi
+}
+
+# 1. Configured S3 asset mounts (DIRECTORIES_TO_MOUNT)
+dirs_to_mount="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'DIRECTORIES_TO_MOUNT' 2>/dev/null | /usr/bin/tr ':' ' ' || true)"
+for raw_dir in ${dirs_to_mount}
+do
+        [ -z "${raw_dir}" ] && continue
+        case "${raw_dir}" in
+                /*) full_mount_path="${raw_dir%/}" ;;
+                *)  full_mount_path="${target_directory}/${raw_dir#/}"
+                    full_mount_path="${full_mount_path%/}" ;;
+        esac
+        append_exclude "^${full_mount_path}(/|$)"
+done
+
+# 2. Static exclusions from exclusion_list.dat
+if [ -f "${exclude_file}" ]
+then
+        while IFS= read -r ex_pattern
+        do
+                [ -z "${ex_pattern}" ] && continue
+                case "${ex_pattern}" in
+                        \#*) continue ;;
+                esac
+                clean_ex="${ex_pattern#/}"
+                clean_ex="${clean_ex%/}"
+                append_exclude "^${target_directory}/${clean_ex}(/|$)"
+        done < "${exclude_file}"
+fi
+
+# 3. Any active submounts inside target_directory in /proc/mounts
+for mnt in $(/usr/bin/awk -v root="${target_directory}/" 'index($2, root) == 1 { print $2 }' /proc/mounts)
+do
+        append_exclude "^${mnt}(/|$)"
+done
+
+tar_exclude_arg=""
+if [ -f "${exclude_file}" ]
+then
+        tar_exclude_arg="--exclude-from=${exclude_file}"
+fi
+
 flush_batch() {
         [ -s "${event_queue}" ] || return 0
 
@@ -89,7 +143,6 @@ flush_batch() {
         : > "${additions_list}"
         : > "${deletions_log}"
 
-        # Deduplicate touched paths and classify by current disk state (exists -> addition, missing -> deletion)
         /usr/bin/sort -u "${batch_file}" | while IFS= read -r full_path
         do
                 [ -z "${full_path}" ] && continue
@@ -110,7 +163,7 @@ flush_batch() {
 
         if [ -s "${additions_list}" ]
         then
-                /usr/bin/tar -czf "${additions_tar}" -T "${additions_list}"
+                /usr/bin/tar -czf "${additions_tar}" ${tar_exclude_arg} -T "${additions_list}"
                 "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${additions_tar}" "filesystem-sync/${bucket_type}/additions/" "distributed" "no" "${target_directory}"
                 hist_tar="${sync_out_dir}/additions/additions.${machine_ip}-${processing_time}-${rnd}.tar.gz"
                 /bin/mv "${additions_tar}" "${hist_tar}"
@@ -131,20 +184,26 @@ flush_batch() {
         fi
 }
 
-# Stream kernel filesystem events and flush in 2-second debounce windows
-/usr/bin/inotifywait -m -r -q \
-        -e close_write -e moved_to -e moved_from -e delete \
-        --format '%w%f' "${target_directory}" | while true
+# Stream kernel filesystem events (excluding S3 mounts) and flush in 2-second debounce windows
+if [ -n "${exclude_regex}" ]
+then
+        /usr/bin/inotifywait -m -r -q --exclude "${exclude_regex}" \
+                -e close_write -e moved_to -e moved_from -e delete \
+                --format '%w%f' "${target_directory}"
+else
+        /usr/bin/inotifywait -m -r -q \
+                -e close_write -e moved_to -e moved_from -e delete \
+                --format '%w%f' "${target_directory}"
+fi | while true
 do
         if IFS= read -r -t 2 changed_path
         then
-                # Ignore events triggered while ProcessIncomingFilesystemUpdates.sh is extracting peer deltas
                 if [ ! -f "${incoming_guard}" ]
                 then
                         /bin/echo "${changed_path}" >> "${event_queue}"
                 fi
         else
-                # 2 seconds of quiet elapsed—flush accumulated batch to S3
                 flush_batch
         fi
 done
+
