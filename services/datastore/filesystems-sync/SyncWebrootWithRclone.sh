@@ -1,9 +1,9 @@
 #!/bin/sh
 #: Name:        SyncWebrootWithRclone.sh
-#: Purpose:     Two-way multi-node/multi-region webroot synchronization via rclone bisync with automatic unique bucket naming, first-boot resync, and www-data ownership.
+#: Purpose:     Two-way multi-node/multi-region webroot synchronization via rclone bisync with automatic initial-node seeding and www-data ownership.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
-#: Version:     1.1
+#: Version:     1.2
 #:
 #: Usage:       SyncWebrootWithRclone.sh "<target_directory>"
 #:              SyncWebrootWithRclone.sh [-h|--help]
@@ -40,7 +40,7 @@ then
         exit 0
 fi
 
-# Build unique S3-safe bucket name from WEBSITE_URL and target_directory (e.g. www-example-com-var-www-html-sync)
+# Build unique S3-safe bucket name from WEBSITE_URL and target_directory
 website_url="$("${extract_val}" 'WEBSITE_URL' 2>/dev/null | /usr/bin/tr '[:upper:]' '[:lower:]' | /bin/sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-//; s/-$//')"
 dir_slug="$(/bin/echo "${target_directory#/}" | /usr/bin/tr '[:upper:]' '[:lower:]' | /bin/sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-//; s/-$//')"
 
@@ -100,13 +100,28 @@ then
         done < "${sync_dir}/outgoing/exclusion_list.dat"
 fi
 
-# Ensure bucket exists and bootstrap --resync-mode path2 on first boot of a newly scaled webserver
 /usr/bin/rclone mkdir "${rclone_remote}${bucket_name}" >/dev/null 2>&1 || true
 
+# Auto-detect initial webserver (empty bucket -> path1 seed) vs subsequent/autoscaled node (populated bucket -> path2 pull)
 resync_flag=""
+seed_lock="rclone-seed-${dir_slug}"
+seed_lock_held="0"
+
 if [ ! -f "${init_marker}" ]
 then
-        resync_flag="--resync-mode path2"
+        if ! "${lock_script}" acquire "${seed_lock}" 120
+        then
+                exit 0
+        fi
+        seed_lock_held="1"
+
+        bucket_has_files="$(/usr/bin/rclone lsf "${rclone_remote}${bucket_name}" --max-depth 1 2>/dev/null | /usr/bin/head -n 1 || true)"
+        if [ -z "${bucket_has_files}" ]
+        then
+                resync_flag="--resync-mode path1"
+        else
+                resync_flag="--resync-mode path2"
+        fi
 fi
 
 if /usr/bin/rclone bisync "${target_directory}" "${rclone_remote}${bucket_name}" \
@@ -121,6 +136,11 @@ if /usr/bin/rclone bisync "${target_directory}" "${rclone_remote}${bucket_name}"
         ${resync_flag}
 then
         /bin/touch "${init_marker}"
+fi
+
+if [ "${seed_lock_held}" = "1" ]
+then
+        "${lock_script}" release "${seed_lock}" || true
 fi
 
 # Enforce www-data:www-data ownership across webroot (excluding mounted S3 asset directories)
@@ -144,3 +164,4 @@ do
 done
 
 exit 0
+
