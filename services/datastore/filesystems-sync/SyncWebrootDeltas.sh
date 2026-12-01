@@ -183,3 +183,94 @@ then
         /bin/echo "${max_id}" > "${last_id_file}"
 fi
 /bin/rm -f "${rows_file}"
+
+# STEP 2: Diff local webroot against shadow tree via rsync, upload delta to S3, then INSERT index row into adt_ops
+shadow_dir="${target_directory}1"
+rsync_excludes="${out_dir}/.excludes.$$"
+: > "${rsync_excludes}"
+[ -f "${out_dir}/exclusion_list.dat" ] && /bin/cat "${out_dir}/exclusion_list.dat" >> "${rsync_excludes}"
+
+dirs_to_mount="$("${extract_val}" 'DIRECTORIES_TO_MOUNT' 2>/dev/null | /usr/bin/tr ':' ' ' || true)"
+for raw_dir in ${dirs_to_mount}
+do
+        [ -z "${raw_dir}" ] && continue
+        rel_m="${raw_dir#${target_directory}/}"
+        rel_m="${rel_m#/}"
+        rel_m="${rel_m%/}"
+        [ -n "${rel_m}" ] && /bin/echo "/${rel_m}/" >> "${rsync_excludes}"
+done
+
+if [ ! -d "${shadow_dir}" ]
+then
+        /bin/mkdir -p "${shadow_dir}"
+        /usr/bin/rsync -a --exclude-from="${rsync_excludes}" "${target_directory}/" "${shadow_dir}/"
+        /bin/rm -f "${rsync_excludes}"
+        exit 0
+fi
+
+now_ts="$(/usr/bin/date +%s)"
+rnd="$(/usr/bin/shuf -i1000-9999 -n1)"
+add_list="${out_dir}/add.${machine_ip}.${now_ts}.${rnd}.list"
+add_tar="${out_dir}/add.${machine_ip}.${now_ts}.${rnd}.tar.gz"
+del_log="${out_dir}/del.${machine_ip}.${now_ts}.${rnd}.log"
+: > "${add_list}"
+: > "${del_log}"
+
+/usr/bin/rsync -ri --checksum --exclude-from="${rsync_excludes}" "${target_directory}/" "${shadow_dir}/" \
+
+        | /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' \
+        | while IFS= read -r rel_p
+do
+        rel_p="${rel_p%/}"
+        [ -z "${rel_p}" ] && continue
+        src_p="${target_directory}/${rel_p}"
+        shd_p="${shadow_dir}/${rel_p}"
+        if [ -L "${src_p}" ] || [ -f "${src_p}" ] || [ -d "${src_p}" ]
+        then
+                /bin/echo "${src_p}" >> "${add_list}"
+                /bin/echo "${shd_p}" >> "${add_list}"
+        fi
+done
+
+/usr/bin/rsync -ri --dry-run --ignore-existing --exclude-from="${rsync_excludes}" "${shadow_dir}/" "${target_directory}/" \
+
+        | /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' \
+        | while IFS= read -r rel_p
+do
+        rel_p="${rel_p%/}"
+        [ -z "${rel_p}" ] && continue
+        src_p="${target_directory}/${rel_p}"
+        shd_p="${shadow_dir}/${rel_p}"
+        if [ ! -e "${src_p}" ] && [ ! -L "${src_p}" ]
+        then
+                if [ -d "${shd_p}" ] && [ ! -L "${shd_p}" ]
+                then
+                        /bin/echo "DIR:${src_p}" >> "${del_log}"
+                        /bin/rm -rf "${shd_p}"
+                else
+                        /bin/echo "${src_p}" >> "${del_log}"
+                        /bin/rm -f "${shd_p}"
+                fi
+        fi
+done
+/bin/rm -f "${rsync_excludes}"
+
+if [ -s "${del_log}" ]
+then
+        del_key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${del_log}")"
+        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${del_log}" "filesystem-sync/${bucket_type}/" "distributed" "no" "${target_directory}"
+        /bin/echo "INSERT INTO adt_filesystem_delta_index (bucket_type, source_ip, op_type, s3_key, created_epoch) VALUES ('${bucket_type}', '${machine_ip}', 'DEL', '${del_key}', ${now_ts});" | run_sql >/dev/null
+fi
+/bin/rm -f "${del_log}"
+
+if [ -s "${add_list}" ]
+then
+        /usr/bin/tar --no-recursion -czf "${add_tar}" -T "${add_list}"
+        add_key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${add_tar}")"
+        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${add_tar}" "filesystem-sync/${bucket_type}/" "distributed" "no" "${target_directory}"
+        /bin/echo "INSERT INTO adt_filesystem_delta_index (bucket_type, source_ip, op_type, s3_key, created_epoch) VALUES ('${bucket_type}', '${machine_ip}', 'ADD', '${add_key}', ${now_ts});" | run_sql >/dev/null
+fi
+/bin/rm -f "${add_list}" "${add_tar}"
+
+exit 0
+
