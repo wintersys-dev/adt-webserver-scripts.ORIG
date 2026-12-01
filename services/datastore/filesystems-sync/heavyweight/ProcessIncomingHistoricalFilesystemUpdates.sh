@@ -3,7 +3,7 @@
 #: Purpose:     Replays chronological historical addition and deletion archives on newly scaled or rebooted webservers.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
-#: Version:     2.1
+#: Version:     1.0
 #:
 #: Usage:       ProcessIncomingHistoricalFilesystemUpdates.sh "<target_directory>" "<bucket_type>"
 #:              ProcessIncomingHistoricalFilesystemUpdates.sh [-h|--help]
@@ -146,9 +146,10 @@ then
                                 /usr/bin/tar -tzf "${archive_path}" | /bin/sed 's:^:/:g'
                         } >> "${audit_dir}/additions.log"
 
-                        /usr/bin/tar -xzf "${archive_path}" -C /
+                        # Force www-data:www-data ownership unconditionally during extraction
+                        /usr/bin/tar -xzf "${archive_path}" -C / --no-same-owner --owner=www-data --group=www-data
 
-                        # Set ownership and permissions strictly on extracted paths
+                        # Enforce www-data:www-data and 644/755 permissions on every extracted entry
                         /usr/bin/tar -tzf "${archive_path}" | while IFS= read -r rel_entry
                         do
                                 rel_clean="${rel_entry#./}"
@@ -171,13 +172,6 @@ then
                                 then
                                         /bin/chown www-data:www-data "${abs_entry}"
                                         /bin/chmod 644 "${abs_entry}"
-
-                                        parent_dir="$(/usr/bin/dirname "${abs_entry}")"
-                                        if [ "${parent_dir}" != "${target_directory}" ] && [ "${parent_dir}" != "${target_directory}1" ] && [ "${parent_dir}" != "/" ]
-                                        then
-                                                /bin/chown www-data:www-data "${parent_dir}"
-                                                /bin/chmod 755 "${parent_dir}"
-                                        fi
                                 fi
                         done
                 fi
@@ -192,4 +186,5 @@ then
 fi
 
 exit 0
+
 
