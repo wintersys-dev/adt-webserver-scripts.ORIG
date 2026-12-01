@@ -3,7 +3,7 @@
 #: Purpose:     Captures local webroot deltas via rsync, uploads archives to S3, indexes them atomically in adt_ops, and replays ordered peer deltas.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
-#: Version:     1.0
+#: Version:     1.2
 #:
 #: Usage:       SyncWebrootDeltas.sh <sync|housekeep> "<target_directory>" [bucket_type]
 #:              SyncWebrootDeltas.sh [-h|--help]
@@ -21,7 +21,8 @@
 # You should have received a copy of the GNU General Public License
 # along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
 ####################################################################################
-
+#set -x
+set -e
 if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
 then
         /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
@@ -66,11 +67,12 @@ case "${db_type}:${dbaas_type}" in
 esac
 
 run_sql() {
+        sql_stmt="${1}"
         if [ "${db_engine}" = "postgres" ]
         then
-                "${HOME}/utilities/remote/ConnectToRemotePostgres.sh" -d adt_ops -t -A -F '	'
+                "${HOME}/utilities/remote/ConnectToRemotePostgres.sh" "${sql_stmt}"
         else
-                "${HOME}/utilities/remote/ConnectToRemoteMySQL.sh" -D adt_ops -N -B
+                "${HOME}/utilities/remote/ConnectToRemoteMySQL.sh" "${sql_stmt}"
         fi
 }
 
@@ -118,7 +120,7 @@ rows_file="${sync_dir}/.pending_rows.$$"
 if [ -s "${rows_file}" ]
 then
         max_id="${last_id}"
-        while IFS='	' read -r row_id src_ip op_type s3_key
+        while IFS='     ' read -r row_id src_ip op_type s3_key
         do
                 [ -z "${row_id}" ] && continue
                 max_id="${row_id}"
@@ -139,43 +141,48 @@ then
                                                 del_dir="${del_entry#DIR:}"
                                                 del_dir="${del_dir%/}"
                                                 case "${del_dir}" in
-                                                        "${target_directory}"/*) [ -d "${del_dir}" ] && [ ! -L "${del_dir}" ] && /bin/rm -rf "${del_dir}" ;;
+                                                        "${target_directory}"/*)
+                                                                [ -d "${del_dir}" ] && [ ! -L "${del_dir}" ] && /bin/rm -rf "${del_dir}"
+                                                                [ -d "${target_directory}1/${del_dir#${target_directory}/}" ] && /bin/rm -rf "${target_directory}1/${del_dir#${target_directory}/}"
+                                                                ;;
                                                 esac
                                                 ;;
                                         "${target_directory}"/*)
                                                 if [ -L "${del_entry}" ] || [ -f "${del_entry}" ]
                                                 then
                                                         /bin/rm -f "${del_entry}"
+                                                        /bin/rm -f "${target_directory}1/${del_entry#${target_directory}/}"
                                                 fi
                                                 ;;
                                 esac
                         done < "${local_pkg}"
                         /usr/bin/find "${target_directory}" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+                        /usr/bin/find "${target_directory}1" -mindepth 1 -type d -empty -delete 2>/dev/null || true
                 elif [ "${op_type}" = "ADD" ]
                 then
                         /usr/bin/tar -xzf "${local_pkg}" -C / --no-same-owner --owner=www-data --group=www-data
                         /usr/bin/tar -tzf "${local_pkg}" | while IFS= read -r rel_entry
-                        do
-                                rel_clean="${rel_entry#./}"
-                                rel_clean="${rel_clean#/}"
-                                rel_clean="${rel_clean%/}"
-                                [ -z "${rel_clean}" ] && continue
-                                abs_entry="/${rel_clean}"
-                                [ "${abs_entry}" = "${target_directory}" ] && continue
+                do
+                        rel_clean="${rel_entry#./}"
+                        rel_clean="${rel_clean#/}"
+                        rel_clean="${rel_clean%/}"
+                        [ -z "${rel_clean}" ] && continue
+                        abs_entry="/${rel_clean}"
+                        [ "${abs_entry}" = "${target_directory}" ] || [ "${abs_entry}" = "${target_directory}1" ] && continue
 
-                                if [ -L "${abs_entry}" ]
-                                then
-                                        /bin/chown -h www-data:www-data "${abs_entry}"
-                                elif [ -d "${abs_entry}" ]
-                                then
-                                        /bin/chown www-data:www-data "${abs_entry}"
-                                        /bin/chmod 755 "${abs_entry}"
-                                elif [ -f "${abs_entry}" ]
-                                then
-                                        /bin/chown www-data:www-data "${abs_entry}"
-                                        /bin/chmod 644 "${abs_entry}"
-                                fi
-                        done
+                        if [ -L "${abs_entry}" ]
+                        then
+                                /bin/chown -h www-data:www-data "${abs_entry}"
+                        elif [ -d "${abs_entry}" ]
+                        then
+                                /bin/chown www-data:www-data "${abs_entry}"
+                                /bin/chmod 755 "${abs_entry}"
+                        elif [ -f "${abs_entry}" ]
+                        then
+                                /bin/chown www-data:www-data "${abs_entry}"
+                                /bin/chmod 644 "${abs_entry}"
+                        fi
+                done
                 fi
                 /bin/rm -f "${local_pkg}"
         done < "${rows_file}"
@@ -216,10 +223,7 @@ del_log="${out_dir}/del.${machine_ip}.${now_ts}.${rnd}.log"
 : > "${add_list}"
 : > "${del_log}"
 
-/usr/bin/rsync -ri --checksum --exclude-from="${rsync_excludes}" "${target_directory}/" "${shadow_dir}/" \
-
-        | /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' \
-        | while IFS= read -r rel_p
+/usr/bin/rsync -ri --checksum --exclude-from="${rsync_excludes}" "${target_directory}/" "${shadow_dir}/" | /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' | while IFS= read -r rel_p
 do
         rel_p="${rel_p%/}"
         [ -z "${rel_p}" ] && continue
@@ -232,10 +236,7 @@ do
         fi
 done
 
-/usr/bin/rsync -ri --dry-run --ignore-existing --exclude-from="${rsync_excludes}" "${shadow_dir}/" "${target_directory}/" \
-
-        | /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' \
-        | while IFS= read -r rel_p
+/usr/bin/rsync -ri --dry-run --ignore-existing --exclude-from="${rsync_excludes}" "${shadow_dir}/" "${target_directory}/" | /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' | while IFS= read -r rel_p
 do
         rel_p="${rel_p%/}"
         [ -z "${rel_p}" ] && continue
