@@ -107,7 +107,7 @@ get_ttl() {
                         /bin/echo "0"
                         ;;
                 *ip/*)
-                        /bin/echo "30"
+                        /bin/echo "100"
                         ;;
                 *)
                         /bin/echo "60"
