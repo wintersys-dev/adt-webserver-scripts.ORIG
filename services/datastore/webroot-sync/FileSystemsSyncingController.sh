@@ -20,11 +20,11 @@
 #:   - ${HOME}/utilities/remote/ManageTaskLock.sh
 #:   - ${HOME}/services/datastore/config/wrapper/ListFromDatastore.sh
 #:   - ${HOME}/services/datastore/operations/MountDatastore.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/ProcessIncomingHistoricalFilesystemUpdates.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/WatchOutgoingFilesystemUpdates.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/ProcessIncomingFilesystemUpdates.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/HousekeepAdditionsSyncing.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/heavyweight/HousekeepDeletionsSyncing.sh
+#:   - ${HOME}/services/datastore/filesystems-sync/ProcessIncomingHistoricalFilesystemUpdates.sh
+#:   - ${HOME}/services/datastore/filesystems-sync/WatchOutgoingFilesystemUpdates.sh
+#:   - ${HOME}/services/datastore/filesystems-sync/ProcessIncomingFilesystemUpdates.sh
+#:   - ${HOME}/services/datastore/filesystems-sync/HousekeepAdditionsSyncing.sh
+#:   - ${HOME}/services/datastore/filesystems-sync/HousekeepDeletionsSyncing.sh
 #:   - External binaries: cat, echo, grep, cut, sed, awk, date, mkdir, rm, touch, hostname, kill, nohup
 #:
 #: Exit Codes:
@@ -78,7 +78,7 @@ fi
 
 sync_base="${HOME}/runtime/filesystem_sync"
 sync_dir="${sync_base}/${bucket_type}"
-heavyweight_dir="${HOME}/services/datastore/filesystems-sync/heavyweight"
+filesync_dir="${HOME}/services/datastore/filesystems-sync"
 lock_script="${HOME}/utilities/remote/ManageTaskLock.sh"
 node_id="$(/bin/hostname)"
 
