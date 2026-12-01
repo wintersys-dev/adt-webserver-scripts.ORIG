@@ -95,7 +95,7 @@ do
         case "${raw_dir}" in
                 /*) full_mount_path="${raw_dir%/}" ;;
                 *)  full_mount_path="${target_directory}/${raw_dir#/}"
-                        full_mount_path="${full_mount_path%/}" ;;
+                    full_mount_path="${full_mount_path%/}" ;;
         esac
         append_exclude "^${full_mount_path}(/|$)"
 done
@@ -108,10 +108,10 @@ then
                 case "${ex_pattern}" in
                         \#*) continue ;;
                 esac
-                        clean_ex="${ex_pattern#/}"
-                        clean_ex="${clean_ex%/}"
-                        append_exclude "^${target_directory}/${clean_ex}(/|$)"
-                done < "${exclude_file}"
+                clean_ex="${ex_pattern#/}"
+                clean_ex="${clean_ex%/}"
+                append_exclude "^${target_directory}/${clean_ex}(/|$)"
+        done < "${exclude_file}"
 fi
 
 for mnt in $(/usr/bin/awk -v root="${target_directory}/" 'index($2, root) == 1 { print $2 }' /proc/mounts)
@@ -131,7 +131,7 @@ build_manifest() {
                 case "${raw_dir}" in
                         /*) m_path="${raw_dir%/}" ;;
                         *)  m_path="${target_directory}/${raw_dir#/}"
-                                m_path="${m_path%/}" ;;
+                            m_path="${m_path%/}" ;;
                 esac
                 prune_expr="${prune_expr} -path '${m_path}' -prune -o"
         done
@@ -176,63 +176,63 @@ flush_batch() {
         : > "${raw_deletions_log}"
 
         /usr/bin/sort -u "${batch_file}" | while IFS='|' read -r ev_flags full_path
-do
-        case "${ev_flags}" in
-                *Q_OVERFLOW*)
-                        reconcile_manifest
-                        continue
-                        ;;
-        esac
-
-        [ -z "${full_path}" ] && continue
-        case "${full_path}" in
-                "${target_directory}"/*) ;;
-                *) continue ;;
-        esac
-
-        if [ -L "${full_path}" ] || [ -f "${full_path}" ]
-        then
-                /bin/echo "${full_path}" >> "${raw_additions_list}"
-        elif [ -d "${full_path}" ]
-        then
-                /usr/bin/find "${full_path}" \( -type f -o -type d -o -type l \) 2>/dev/null >> "${raw_additions_list}"
-        elif [ ! -e "${full_path}" ]
-        then
+        do
                 case "${ev_flags}" in
-                        *ISDIR*) /bin/echo "DIR:${full_path}" >> "${raw_deletions_log}" ;;
-                        *)       /bin/echo "${full_path}" >> "${raw_deletions_log}" ;;
+                        *Q_OVERFLOW*)
+                                reconcile_manifest
+                                continue
+                                ;;
                 esac
+
+                [ -z "${full_path}" ] && continue
+                case "${full_path}" in
+                        "${target_directory}"/*) ;;
+                        *) continue ;;
+                esac
+
+                if [ -L "${full_path}" ] || [ -f "${full_path}" ]
+                then
+                        /bin/echo "${full_path}" >> "${raw_additions_list}"
+                elif [ -d "${full_path}" ]
+                then
+                        /usr/bin/find "${full_path}" \( -type f -o -type d -o -type l \) 2>/dev/null >> "${raw_additions_list}"
+                elif [ ! -e "${full_path}" ]
+                then
+                        case "${ev_flags}" in
+                                *ISDIR*) /bin/echo "DIR:${full_path}" >> "${raw_deletions_log}" ;;
+                                *)       /bin/echo "${full_path}" >> "${raw_deletions_log}" ;;
+                        esac
+                fi
+        done
+        /bin/rm -f "${batch_file}"
+
+        /usr/bin/sort -u "${raw_additions_list}" > "${additions_list}"
+        /bin/sort -u "${raw_deletions_log}" > "${deletions_log}"
+        /bin/rm -f "${raw_additions_list}" "${raw_deletions_log}"
+
+        if [ -s "${additions_list}" ]
+        then
+                /usr/bin/tar --no-recursion -czf "${additions_tar}" ${tar_exclude_arg} -T "${additions_list}"
+                "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${additions_tar}" "filesystem-sync/${bucket_type}/additions/" "distributed" "no" "${target_directory}"
+                hist_tar="${sync_out_dir}/additions/additions.${machine_ip}-${processing_time}-${rnd}.tar.gz"
+                /bin/mv "${additions_tar}" "${hist_tar}"
+                "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${hist_tar}" "filesystem-sync/${bucket_type}/historical/additions/" "distributed" "no" "${target_directory}"
+                /bin/rm -f "${hist_tar}"
         fi
-done
-/bin/rm -f "${batch_file}"
+        /bin/rm -f "${additions_list}"
 
-/usr/bin/sort -u "${raw_additions_list}" > "${additions_list}"
-/bin/sort -u "${raw_deletions_log}" > "${deletions_log}"
-/bin/rm -f "${raw_additions_list}" "${raw_deletions_log}"
+        if [ -s "${deletions_log}" ]
+        then
+                "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${deletions_log}" "filesystem-sync/${bucket_type}/deletions/" "distributed" "no" "${target_directory}"
+                hist_log="${sync_out_dir}/deletions/deletions.${machine_ip}-${processing_time}-${rnd}.log"
+                /bin/mv "${deletions_log}" "${hist_log}"
+                "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${hist_log}" "filesystem-sync/${bucket_type}/historical/deletions/" "distributed" "no" "${target_directory}"
+                /bin/rm -f "${hist_log}"
+        else
+                /bin/rm -f "${deletions_log}"
+        fi
 
-if [ -s "${additions_list}" ]
-then
-        /usr/bin/tar --no-recursion -czf "${additions_tar}" ${tar_exclude_arg} -T "${additions_list}"
-        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${additions_tar}" "filesystem-sync/${bucket_type}/additions/" "distributed" "no" "${target_directory}"
-        hist_tar="${sync_out_dir}/additions/additions.${machine_ip}-${processing_time}-${rnd}.tar.gz"
-        /bin/mv "${additions_tar}" "${hist_tar}"
-        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${hist_tar}" "filesystem-sync/${bucket_type}/historical/additions/" "distributed" "no" "${target_directory}"
-        /bin/rm -f "${hist_tar}"
-fi
-/bin/rm -f "${additions_list}"
-
-if [ -s "${deletions_log}" ]
-then
-        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${deletions_log}" "filesystem-sync/${bucket_type}/deletions/" "distributed" "no" "${target_directory}"
-        hist_log="${sync_out_dir}/deletions/deletions.${machine_ip}-${processing_time}-${rnd}.log"
-        /bin/mv "${deletions_log}" "${hist_log}"
-        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${hist_log}" "filesystem-sync/${bucket_type}/historical/deletions/" "distributed" "no" "${target_directory}"
-        /bin/rm -f "${hist_log}"
-else
-        /bin/rm -f "${deletions_log}"
-fi
-
-build_manifest "${manifest_file}"
+        build_manifest "${manifest_file}"
 }
 
 (
@@ -258,18 +258,19 @@ build_manifest "${manifest_file}"
                 fi
         done
 ) &
-        
 flusher_pid="$!"
+
 trap '/bin/kill "${flusher_pid}" 2>/dev/null || true; /bin/rm -f "${pid_file}" "${event_queue}" "${last_event_file}"' EXIT INT TERM
+
 if [ -n "${exclude_regex}" ]
 then
-        /usr/bin/inotifywait -m -r -q --exclude "${exclude_regex}" 
-        -e create -e close_write -e moved_to -e moved_from -e delete 
-        --format '%e|%w%f' "${target_directory}"
+        /usr/bin/inotifywait -m -r -q --exclude "${exclude_regex}" \
+                -e create -e close_write -e moved_to -e moved_from -e delete \
+                --format '%e|%w%f' "${target_directory}"
 else
-        /usr/bin/inotifywait -m -r -q 
-        -e create -e close_write -e moved_to -e moved_from -e delete 
-        --format '%e|%w%f' "${target_directory}"
+        /usr/bin/inotifywait -m -r -q \
+                -e create -e close_write -e moved_to -e moved_from -e delete \
+                --format '%e|%w%f' "${target_directory}"
 fi | while IFS= read -r raw_event
 do
         if [ ! -f "${incoming_guard}" ]
@@ -278,5 +279,6 @@ do
                 /usr/bin/date +%s > "${last_event_file}"
         fi
 done
+
 
 
