@@ -1,9 +1,9 @@
 #!/bin/sh
 #: Name:        ProcessIncomingHistoricalFilesystemUpdates.sh
-#: Purpose:     Replays chronological historical addition and deletion archives on newly scaled or rebooted webservers.
+#: Purpose:     Replays chronological historical addition, symlink, and recursive directory deletion archives on newly scaled or rebooted webservers.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
-#: Version:     2.1
+#: Version:     2.2
 #:
 #: Usage:       ProcessIncomingHistoricalFilesystemUpdates.sh "<target_directory>" "<bucket_type>"
 #:              ProcessIncomingHistoricalFilesystemUpdates.sh [-h|--help]
@@ -39,7 +39,7 @@ else
         exit 1
 fi
 
-target_directory="${1}"
+target_directory="${1%/}"
 bucket_type="${2}"
 
 if [ -z "${target_directory}" ] || [ -z "${bucket_type}" ]
@@ -94,12 +94,29 @@ then
                                 /bin/cat "${archive_path}"
                         } >> "${audit_dir}/deletions.log"
 
-                        while IFS= read -r del_file
+                        while IFS= read -r del_entry
                         do
-                                if [ -n "${del_file}" ] && [ -f "${del_file}" ]
-                                then
-                                        /bin/rm -f "${del_file}"
-                                fi
+                                [ -z "${del_entry}" ] && continue
+                                case "${del_entry}" in
+                                        DIR:*)
+                                                del_dir="${del_entry#DIR:}"
+                                                del_dir="${del_dir%/}"
+                                                case "${del_dir}" in
+                                                        "${target_directory}"/*)
+                                                                if [ -d "${del_dir}" ] && [ ! -L "${del_dir}" ]
+                                                                then
+                                                                        /bin/rm -rf "${del_dir}"
+                                                                fi
+                                                                ;;
+                                                esac
+                                                ;;
+                                        "${target_directory}"/*)
+                                                if [ -L "${del_entry}" ] || [ -f "${del_entry}" ]
+                                                then
+                                                        /bin/rm -f "${del_entry}"
+                                                fi
+                                                ;;
+                                esac
                         done < "${archive_path}"
                 fi
                 /bin/mv -f "${archive_path}" "${in_del_dir}/processed/${archive}"
@@ -146,9 +163,9 @@ then
                                 /usr/bin/tar -tzf "${archive_path}" | /bin/sed 's:^:/:g'
                         } >> "${audit_dir}/additions.log"
 
-                        /usr/bin/tar -xzf "${archive_path}" -C /
+                        /usr/bin/tar -xzf "${archive_path}" -C / --no-same-owner --owner=www-data --group=www-data
 
-                        # Set ownership and permissions strictly on extracted paths
+                        # Enforce www-data:www-data and 644/755 permissions on every extracted entry and all intermediate parent directories
                         /usr/bin/tar -tzf "${archive_path}" | while IFS= read -r rel_entry
                         do
                                 rel_clean="${rel_entry#./}"
@@ -163,7 +180,10 @@ then
                                         continue
                                 fi
 
-                                if [ -d "${abs_entry}" ]
+                                if [ -L "${abs_entry}" ]
+                                then
+                                        /bin/chown -h www-data:www-data "${abs_entry}"
+                                elif [ -d "${abs_entry}" ]
                                 then
                                         /bin/chown www-data:www-data "${abs_entry}"
                                         /bin/chmod 755 "${abs_entry}"
@@ -171,14 +191,25 @@ then
                                 then
                                         /bin/chown www-data:www-data "${abs_entry}"
                                         /bin/chmod 644 "${abs_entry}"
-
-                                        parent_dir="$(/usr/bin/dirname "${abs_entry}")"
-                                        if [ "${parent_dir}" != "${target_directory}" ] && [ "${parent_dir}" != "${target_directory}1" ] && [ "${parent_dir}" != "/" ]
-                                        then
-                                                /bin/chown www-data:www-data "${parent_dir}"
-                                                /bin/chmod 755 "${parent_dir}"
-                                        fi
                                 fi
+
+                                parent_dir="$(/usr/bin/dirname "${abs_entry}")"
+                                while [ -n "${parent_dir}" ] && [ "${parent_dir}" != "/" ] && [ "${parent_dir}" != "${target_directory}" ] && [ "${parent_dir}" != "${target_directory}1" ]
+                                do
+                                        case "${parent_dir}" in
+                                                "${target_directory}"/*|"${target_directory}1"/*)
+                                                        if [ -d "${parent_dir}" ]
+                                                        then
+                                                                /bin/chown www-data:www-data "${parent_dir}"
+                                                                /bin/chmod 755 "${parent_dir}"
+                                                        fi
+                                                        ;;
+                                                *)
+                                                        break
+                                                        ;;
+                                        esac
+                                        parent_dir="$(/usr/bin/dirname "${parent_dir}")"
+                                done
                         done
                 fi
                 /bin/mv -f "${archive_path}" "${in_add_dir}/processed/${archive}"
@@ -192,3 +223,4 @@ then
 fi
 
 exit 0
+
