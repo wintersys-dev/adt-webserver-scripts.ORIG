@@ -3,7 +3,7 @@
 #: Purpose:     Downloads and applies incoming filesystem addition and deletion deltas from peer webservers.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
-#: Version:     2.2
+#: Version:     1.0
 #:
 #: Usage:       ProcessIncomingFilesystemUpdates.sh "<target_directory>" "<bucket_type>"
 #:              ProcessIncomingFilesystemUpdates.sh [-h|--help]
