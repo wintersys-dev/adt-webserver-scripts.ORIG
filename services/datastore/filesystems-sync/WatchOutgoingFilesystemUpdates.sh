@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/bin/sh
 #: Name:        WatchOutgoingFilesystemUpdates.sh
-#: Purpose:     Event-driven inotifywait watcher that batches real-time webroot changes into S3 deltas while excluding S3 asset mounts.
+#: Purpose:     Pure POSIX event-driven inotifywait watcher that batches real-time webroot changes into S3 deltas while excluding S3 asset mounts.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
 #: Version:     1.0
@@ -58,6 +58,7 @@ sync_out_dir="${sync_base}/outgoing"
 exclude_file="${sync_out_dir}/exclusion_list.dat"
 incoming_guard="${sync_base}/.applying_incoming"
 event_queue="${sync_out_dir}/.event_queue.log"
+last_event_file="${sync_out_dir}/.last_event_ts"
 pid_file="${sync_base}/.watcher.pid"
 datastore_ops="${HOME}/services/datastore/operations"
 
@@ -73,7 +74,6 @@ then
         fi
 fi
 /bin/echo "$$" > "${pid_file}"
-trap '/bin/rm -f "${pid_file}" "${event_queue}"' EXIT INT TERM
 
 # Build combined exclusion regex from DIRECTORIES_TO_MOUNT, exclusion_list.dat, and /proc/mounts
 exclude_regex=""
@@ -132,15 +132,16 @@ flush_batch() {
         [ -s "${event_queue}" ] || return 0
 
         batch_file="${event_queue}.batch.$$"
-        /bin/mv -f "${event_queue}" "${batch_file}"
+        /bin/mv -f "${event_queue}" "${batch_file}" 2>/dev/null || return 0
 
         processing_time="$(/usr/bin/date +%s)"
         rnd="$(/usr/bin/shuf -i1-10000 -n1)"
+        raw_additions_list="${sync_out_dir}/additions/additions.${machine_ip}-${processing_time}-.raw"
         additions_list="${sync_out_dir}/additions/additions.${machine_ip}-${processing_time}-.list"
         additions_tar="${sync_out_dir}/additions/additions.${machine_ip}-${processing_time}-.tar.gz"
         deletions_log="${sync_out_dir}/deletions/deletions.${machine_ip}-${processing_time}-.log"
 
-        : > "${additions_list}"
+        : > "${raw_additions_list}"
         : > "${deletions_log}"
 
         /usr/bin/sort -u "${batch_file}" | while IFS= read -r full_path
@@ -151,9 +152,12 @@ flush_batch() {
                         *) continue ;;
                 esac
 
-                if [ -f "${full_path}" ]
+                if [ -L "${full_path}" ] || [ -f "${full_path}" ]
                 then
-                        /bin/echo "${full_path}" >> "${additions_list}"
+                        /bin/echo "${full_path}" >> "${raw_additions_list}"
+                elif [ -d "${full_path}" ]
+                then
+                        /usr/bin/find "${full_path}" \( -type f -o -type d -o -type l \) 2>/dev/null >> "${raw_additions_list}"
                 elif [ ! -e "${full_path}" ]
                 then
                         /bin/echo "${full_path}" >> "${deletions_log}"
@@ -161,9 +165,12 @@ flush_batch() {
         done
         /bin/rm -f "${batch_file}"
 
+        /usr/bin/sort -u "${raw_additions_list}" > "${additions_list}"
+        /bin/rm -f "${raw_additions_list}"
+
         if [ -s "${additions_list}" ]
         then
-                /usr/bin/tar -czf "${additions_tar}" ${tar_exclude_arg} -T "${additions_list}"
+                /usr/bin/tar --no-recursion -czf "${additions_tar}" ${tar_exclude_arg} -T "${additions_list}"
                 "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${additions_tar}" "filesystem-sync/${bucket_type}/additions/" "distributed" "no" "${target_directory}"
                 hist_tar="${sync_out_dir}/additions/additions.${machine_ip}-${processing_time}-${rnd}.tar.gz"
                 /bin/mv "${additions_tar}" "${hist_tar}"
@@ -184,26 +191,44 @@ flush_batch() {
         fi
 }
 
-# Stream kernel filesystem events (excluding S3 mounts) and flush in 2-second debounce windows
+# Pure POSIX debounce timer loop: flushes event_queue once 2 seconds of quiet have elapsed
+(
+        while true
+        do
+                /bin/sleep 1
+                if [ -s "${event_queue}" ] && [ -f "${last_event_file}" ]
+                then
+                        now_ts="$(/usr/bin/date +%s)"
+                        last_ts="$(/bin/cat "${last_event_file}" 2>/dev/null || /bin/echo "${now_ts}")"
+                        idle_secs="$((now_ts - last_ts))"
+                        if [ "${idle_secs}" -ge 2 ]
+                        then
+                                flush_batch
+                        fi
+                fi
+        done
+) &
+flusher_pid="$!"
+
+trap '/bin/kill "${flusher_pid}" 2>/dev/null || true; /bin/rm -f "${pid_file}" "${event_queue}" "${last_event_file}"' EXIT INT TERM
+
+# Pure POSIX blocking read loop fed by inotifywait
 if [ -n "${exclude_regex}" ]
 then
         /usr/bin/inotifywait -m -r -q --exclude "${exclude_regex}" \
-                -e close_write -e moved_to -e moved_from -e delete \
+                -e create -e close_write -e moved_to -e moved_from -e delete \
                 --format '%w%f' "${target_directory}"
 else
         /usr/bin/inotifywait -m -r -q \
-                -e close_write -e moved_to -e moved_from -e delete \
+                -e create -e close_write -e moved_to -e moved_from -e delete \
                 --format '%w%f' "${target_directory}"
-fi | while true
+fi | while IFS= read -r changed_path
 do
-        if IFS= read -r -t 2 changed_path
+        if [ ! -f "${incoming_guard}" ]
         then
-                if [ ! -f "${incoming_guard}" ]
-                then
-                        /bin/echo "${changed_path}" >> "${event_queue}"
-                fi
-        else
-                flush_batch
+                /bin/echo "${changed_path}" >> "${event_queue}"
+                /usr/bin/date +%s > "${last_event_file}"
         fi
 done
+
 
