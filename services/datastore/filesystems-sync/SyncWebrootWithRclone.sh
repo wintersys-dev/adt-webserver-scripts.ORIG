@@ -21,6 +21,7 @@
 # You should have received a copy of the GNU General Public License
 # along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
 ####################################################################################
+set -x
 
 if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
 then
@@ -132,7 +133,7 @@ then
         done < "${sync_dir}/outgoing/exclusion_list.dat"
 fi
 
-# Auto-detect initial webserver (empty bucket -> path1 seed) vs subsequent/autoscaled node (populated bucket -> path2 pull)
+# Auto-detect initial webserver (empty bucket -> --resync pushes local to S3) vs secondary/autoscaled node (populated bucket -> pull S3 first, then --resync)
 resync_flag=""
 seed_lock="rclone-seed-${dir_slug}"
 seed_lock_held="0"
@@ -146,22 +147,23 @@ then
         seed_lock_held="1"
 
         bucket_has_files="$(/usr/bin/rclone ${rclone_cfg_arg} lsf "${rclone_remote}${bucket_name}" --max-depth 1 2>/dev/null | /usr/bin/head -n 1 || true)"
-        if [ -z "${bucket_has_files}" ]
+        if [ -n "${bucket_has_files}" ]
         then
-                resync_flag="--resync-mode path1"
-        else
-                resync_flag="--resync-mode path2"
+                /usr/bin/rclone ${rclone_cfg_arg} copy "${rclone_remote}${bucket_name}" "${target_directory}" \
+                        --exclude-from "${exclude_file}" \
+                        --fast-list \
+                        --links \
+                        --transfers 8
         fi
+        resync_flag="--resync"
 fi
 
 /bin/touch "${applying_guard}"
 
 if /usr/bin/rclone ${rclone_cfg_arg} bisync "${target_directory}" "${rclone_remote}${bucket_name}" \
         --exclude-from "${exclude_file}" \
-        --resilient \
-        --recover \
-        --conflict-resolve newer \
-        --fix-case \
+        --check-access=false \
+        --force \
         --fast-list \
         --links \
         --transfers 8 \
@@ -187,7 +189,7 @@ do
                 case "${raw_dir}" in
                         /*) m_path="${raw_dir%/}" ;;
                         *)  m_path="${target_directory}/${raw_dir#/}"
-                            m_path="${m_path%/}" ;;
+                                m_path="${m_path%/}" ;;
                 esac
                 [ "${entry}" = "${m_path}" ] && skip_mount="1" && break
         done
