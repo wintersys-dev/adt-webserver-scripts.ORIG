@@ -2,8 +2,8 @@
 #: Name:        ProcessIncomingHistoricalFilesystemUpdates.sh
 #: Purpose:     Replays chronological historical addition and deletion archives on newly scaled or rebooted webservers.
 #: Author:      Peter Winter
-#: Date:        30/11/2026
-#: Version:     1.0
+#: Date:        01/12/2026
+#: Version:     2.1
 #:
 #: Usage:       ProcessIncomingHistoricalFilesystemUpdates.sh "<target_directory>" "<bucket_type>"
 #:              ProcessIncomingHistoricalFilesystemUpdates.sh [-h|--help]
@@ -146,12 +146,23 @@ then
                                 /usr/bin/tar -tzf "${archive_path}" | /bin/sed 's:^:/:g'
                         } >> "${audit_dir}/additions.log"
 
-                        /usr/bin/tar -xzf "${archive_path}" -C / --same-owner --same-permissions
+                        /usr/bin/tar -xzf "${archive_path}" -C /
 
-                        # Set permissions strictly on extracted paths rather than recursing root directories
+                        # Set ownership and permissions strictly on extracted paths
                         /usr/bin/tar -tzf "${archive_path}" | while IFS= read -r rel_entry
                         do
-                                abs_entry="/${rel_entry}"
+                                rel_clean="${rel_entry#./}"
+                                rel_clean="${rel_clean#/}"
+                                rel_clean="${rel_clean%/}"
+                                [ -z "${rel_clean}" ] && continue
+
+                                abs_entry="/${rel_clean}"
+
+                                if [ "${abs_entry}" = "${target_directory}" ] || [ "${abs_entry}" = "${target_directory}1" ]
+                                then
+                                        continue
+                                fi
+
                                 if [ -d "${abs_entry}" ]
                                 then
                                         /bin/chown www-data:www-data "${abs_entry}"
@@ -160,9 +171,13 @@ then
                                 then
                                         /bin/chown www-data:www-data "${abs_entry}"
                                         /bin/chmod 644 "${abs_entry}"
+
                                         parent_dir="$(/usr/bin/dirname "${abs_entry}")"
-                                        /bin/chown www-data:www-data "${parent_dir}"
-                                        /bin/chmod 755 "${parent_dir}"
+                                        if [ "${parent_dir}" != "${target_directory}" ] && [ "${parent_dir}" != "${target_directory}1" ] && [ "${parent_dir}" != "/" ]
+                                        then
+                                                /bin/chown www-data:www-data "${parent_dir}"
+                                                /bin/chmod 755 "${parent_dir}"
+                                        fi
                                 fi
                         done
                 fi
@@ -177,3 +192,4 @@ then
 fi
 
 exit 0
+
