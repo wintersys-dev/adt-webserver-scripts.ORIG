@@ -2,7 +2,7 @@
 #: Name:        ProcessOutgoingFilesystemUpdates.sh
 #: Purpose:     Detects local filesystem additions, modifications, and deletions against the shadow tree and pushes deltas to S3.
 #: Author:      Peter Winter
-#: Date:        30/11/2026
+#: Date:        01/12/2026
 #: Version:     1.0
 #:
 #: Usage:       ProcessOutgoingFilesystemUpdates.sh "<target_directory>" "<bucket_type>"
@@ -88,7 +88,7 @@ done
 
 if [ -s "${additions_log}" ]
 then
-        /usr/bin/tar -czf "${additions_tar}" -T "${additions_log}" --same-owner --same-permissions
+        /usr/bin/tar -czf "${additions_tar}" -T "${additions_log}"
 fi
 /bin/rm -f "${additions_log}"
 
@@ -135,3 +135,4 @@ then
 fi
 
 exit 0
+
