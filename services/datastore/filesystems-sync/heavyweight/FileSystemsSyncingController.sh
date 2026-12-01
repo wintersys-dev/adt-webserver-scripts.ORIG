@@ -11,7 +11,7 @@
 #: Parameters:
 #:   $1         [Required] Execution order identifier
 #:   $2         [Required] Target filesystem directory (e.g. /var/www/html)
-#:   $3         [Required] Datastore bucket type (e.g. sync-webroot)
+#:   $3         [Required] Datastore bucket type (e.g. webroot-sync)
 #:
 #: Environment:
 #:   HOME       Resolved automatically from /home/homedir.dat
