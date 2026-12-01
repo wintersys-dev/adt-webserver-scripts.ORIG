@@ -106,6 +106,7 @@ then
         config_suffix="$(/bin/echo "${SERVER_USER}" | /usr/bin/fold -w 4 | /usr/bin/head -n 1 | /usr/bin/tr '[:upper:]' '[:lower:]')"
 fi
 
+
 # Construct the target bucket name based on bucket classification
 case "${bucket_type}" in
         "ssl")
@@ -139,6 +140,9 @@ case "${bucket_type}" in
         "multi-region")
                 active_bucket="adt-$(/bin/echo "${WEBSITE_URL}" | /bin/sed 's/\./-/g')-multi-region"
                 ;;
+        "webroot-sync")
+                active_bucket="adt-$(/bin/echo ${WEBSITE_URL} | /bin/sed 's/\./-/g')-webroot-sync-tunnel$(/bin/echo ${additional_specifier} | /bin/sed 's:/:-:g')"
+                ;;
         "config")
                 active_bucket="adt-$(/bin/echo "${WEBSITE_URL}-config" | /bin/sed 's/\./-/g')-${config_suffix}"
                 ;;
@@ -167,8 +171,6 @@ case "${bucket_type}" in
         "backup-db")
                 active_bucket="adt-$(/bin/echo "${WEBSITE_URL}" | /bin/sed 's/\./-/g')-db-${additional_specifier}"
                 ;;
-        "auth")
-                active_bucket="adt-authip-allowed-${additional_specifier}"
                 ;;
         "dbaas")
                 active_bucket="adt-$(/bin/echo "${WEBSITE_URL}" | /bin/sed 's/\./-/g')-${DNS_CHOICE}-dbaas"
