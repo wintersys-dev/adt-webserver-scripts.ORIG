@@ -2,30 +2,11 @@
 #: Name:        ListFromDatastore.sh
 #: Purpose:     Context-aware S3 datastore object and sub-path metadata listing utility.
 #: Author:      Peter Winter
-#: Date:        25/11/2026
+#: Date:        01/12/2026
 #: Version:     1.0
 #:
 #: Usage:       ListFromDatastore.sh <bucket_type> <file_to_list> [additional_specifier]
 #:              ListFromDatastore.sh [-h|--help]
-#:
-#: Parameters:
-#:   $1         [Required] Target bucket classification type (e.g., ssl, config, asset, backup-web, backup-db, ad-hoc)
-#:   $2         [Required] File name or relative object/directory path to inspect (pass "root" for bucket root)
-#:   $3         [Optional] Contextual tracking suffix or explicit bucket name for "ad-hoc" mode
-#:
-#: Environment:
-#:   HOME       Resolved automatically from /home/homedir.dat
-#:
-#: Dependencies:
-#:   - /home/homedir.dat
-#:   - ${HOME}/services/datastore/operations/ResolveBucketName.sh
-#:   - ${HOME}/utilities/config/ExtractBuildStyleValues.sh
-#:   - ${HOME}/services/datastore/operations/<DATASTORETOOL>/PerformListFromDatastore.sh
-#:   - External binaries: cat, echo, grep, cut, date, dirname, mkdir, awk
-#:
-#: Exit Codes:
-#:   0          Datastore structural inspection and item listing completed cleanly
-#:   1          Missing /home/homedir.dat, missing arguments, or missing/failed driver scripts
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -38,21 +19,18 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 # You should have received a copy of the GNU General Public License
-# along with The Wintersys Agile Deployment Toolkit.  If not, see <http://gnu.org>.
+# along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
 ####################################################################################
 
-# Exit immediately if any command exits with a non-zero status
 #set -x
 set -e
 
-# Render self-extracting help documentation when -h or --help is supplied
 if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
 then
         /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
         exit 0
 fi
 
-# Resolve the server toolkit root directory from /home/homedir.dat
 if [ -r /home/homedir.dat ]
 then
         HOME="$(/bin/cat /home/homedir.dat)"
@@ -95,22 +73,53 @@ then
         file_to_list=""
 fi
 
+cache_script="${HOME}/services/datastore/operations/DatastoreCache.sh"
+cache_key="${file_to_list:-root}"
+
+# Serve fresh cached listing immediately if available
+if [ -x "${cache_script}" ]
+then
+        if "${cache_script}" list "${bucket_type}" "${cache_key}" "${additional_specifier}"
+        then
+                exit 0
+        fi
+fi
 
 resolver_script="${HOME}/services/datastore/operations/ResolveBucketName.sh"
 if [ ! -f "${resolver_script}" ] || [ ! -x "${resolver_script}" ]
 then
-        status "Error: Bucket resolver script missing or not executable at ${resolver_script}"
+        /bin/echo "Error: Bucket resolver script missing or not executable at ${resolver_script}" >&2
         exit 1
 fi
 
 active_bucket="$("${resolver_script}" "${bucket_type}" "${additional_specifier}")"
-
 DATASTORE_TOOL="$("${HOME}/utilities/config/ExtractBuildStyleValues.sh" "DATASTORETOOL" | /usr/bin/awk -F':' '{print $2}')"
-
 execution_driver="${HOME}/services/datastore/operations/${DATASTORE_TOOL}/PerformListFromDatastore.sh"
 
-if ! "${execution_driver}" "${active_bucket}/${file_to_list}"
+tmp_list="${HOME}/runtime/logs/datastore/.list_tmp.$$"
+trap '/bin/rm -f "${tmp_list}"' EXIT INT TERM
+
+if ! "${execution_driver}" "${active_bucket}/${file_to_list}" > "${tmp_list}"
 then
+        # Stale-if-error fallback: serve expired cached listing if S3 is temporarily unreachable
+        if [ -x "${cache_script}" ]
+        then
+                if "${cache_script}" stale-list "${bucket_type}" "${cache_key}" "${additional_specifier}"
+                then
+                        exit 0
+                fi
+        fi
         log_error "PerformListFromDatastore.sh driver execution failed returned an error code"
         exit 1
 fi
+
+/bin/cat "${tmp_list}"
+
+# Cache only non-empty listings so boot/install polling keeps checking live until markers appear
+if [ -x "${cache_script}" ] && [ -s "${tmp_list}" ]
+then
+        "${cache_script}" set-list "${bucket_type}" "${cache_key}" "${tmp_list}" "${additional_specifier}" || true
+fi
+
+exit 0
+
