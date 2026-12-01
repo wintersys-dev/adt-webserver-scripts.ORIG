@@ -7,29 +7,6 @@
 #:
 #: Usage:       FilesystemsSyncingController.sh "<target_directory>" "<bucket_type>"
 #:              FilesystemsSyncingController.sh [-h|--help]
-#:
-#: Parameters:
-#:   $1         [Required] Target filesystem directory (e.g. /var/www/html)
-#:   $2         [Required] Datastore bucket type (e.g. webroot-sync)
-#:
-#: Environment:
-#:   HOME       Resolved automatically from /home/homedir.dat
-#:
-#: Dependencies:
-#:   - /home/homedir.dat
-#:   - ${HOME}/utilities/remote/ManageTaskLock.sh
-#:   - ${HOME}/services/datastore/config/wrapper/ListFromDatastore.sh
-#:   - ${HOME}/services/datastore/operations/MountDatastore.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/ProcessIncomingHistoricalFilesystemUpdates.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/WatchOutgoingFilesystemUpdates.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/ProcessIncomingFilesystemUpdates.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/HousekeepAdditionsSyncing.sh
-#:   - ${HOME}/services/datastore/filesystems-sync/HousekeepDeletionsSyncing.sh
-#:   - External binaries: cat, echo, grep, cut, sed, awk, date, mkdir, rm, touch, hostname, kill, nohup
-#:
-#: Exit Codes:
-#:   0          Sync cycle completed cleanly or skipped safely due to active lock/uninstalled state
-#:   1          Missing arguments or missing toolkit root configuration
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -71,7 +48,9 @@ then
         exit 1
 fi
 
-if [ -z "$("${HOME}/services/datastore/config/wrapper/ListFromDatastore.sh" "config" "INSTALLED_SUCCESSFULLY")" ]
+datastore_ops="${HOME}/services/datastore/operations"
+
+if [ -z "$("${datastore_ops}/ListFromDatastore.sh" "config" "INSTALLED_SUCCESSFULLY")" ]
 then
         exit 0
 fi
@@ -82,8 +61,6 @@ filesync_dir="${HOME}/services/datastore/filesystems-sync"
 lock_script="${HOME}/utilities/remote/ManageTaskLock.sh"
 node_id="$(/bin/hostname)"
 
-
-# Ensure kernel inotify limits support large webroots and bulk CMS GUI updates
 if [ ! -f /etc/sysctl.d/99-wintersys-inotify.conf ]
 then
         {
@@ -93,7 +70,6 @@ then
         /sbin/sysctl -p /etc/sysctl.d/99-wintersys-inotify.conf >/dev/null 2>&1 || true
 fi
 
-# Ensure all runtime working and audit directories exist
 for dir in \
         "${sync_dir}/outgoing/additions" \
         "${sync_dir}/outgoing/deletions" \
@@ -103,22 +79,15 @@ for dir in \
         "${sync_dir}/historical/incoming/deletions/processed" \
         "${sync_base}/audit"
 do
-        if [ ! -d "${dir}" ]
-        then
-                /bin/mkdir -p "${dir}"
-        fi
+        [ -d "${dir}" ] || /bin/mkdir -p "${dir}"
 done
 
-# Acquire per-node local mutex so incoming/historical syncs never overlap on this host
 node_lock="fs-sync-node-${node_id}-${bucket_type}"
 node_lock_held="0"
 
 cleanup_node_lock() {
         rc=$?
-        if [ "${node_lock_held}" = "1" ]
-        then
-                "${lock_script}" release "${node_lock}" || true
-        fi
+        [ "${node_lock_held}" = "1" ] && "${lock_script}" release "${node_lock}" || true
         exit "${rc}"
 }
 trap cleanup_node_lock EXIT INT TERM
@@ -129,7 +98,6 @@ then
 fi
 node_lock_held="1"
 
-# Determine whether historical recovery is needed (first boot or offline > 60s)
 historical="0"
 prev_marker="$(/bin/ls "${sync_base}"/PREVIOUSEXECUTIONTIME:* 2>/dev/null | /usr/bin/head -n 1 || true)"
 
@@ -139,9 +107,7 @@ then
 else
         previous="$(/bin/echo "${prev_marker}" | /usr/bin/awk -F':' '{print $NF}')"
         current="$(/usr/bin/date +%s)"
-        time_since_last_run="$((current - previous))"
-
-        if [ "${time_since_last_run}" -gt 60 ]
+        if [ "$((current - previous))" -gt 60 ]
         then
                 historical="1"
         fi
@@ -151,15 +117,13 @@ fi
 /bin/touch "${sync_base}/PREVIOUSEXECUTIONTIME:$(/usr/bin/date +%s)"
 
 bucket_specifier="$(/bin/echo "${target_directory}" | /bin/sed 's:/:-:g')"
-"${HOME}/services/datastore/operations/MountDatastore.sh" "${bucket_type}" "distributed" "${bucket_specifier}"
+"${datastore_ops}/MountDatastore.sh" "${bucket_type}" "distributed" "${bucket_specifier}"
 
-# Replay historical updates first if needed before starting outgoing watcher
 if [ "${historical}" = "1" ]
 then
         "${filesync_dir}/ProcessIncomingHistoricalFilesystemUpdates.sh" "${target_directory}" "${bucket_type}"
 fi
 
-# Verify all configured DIRECTORIES_TO_MOUNT under target_directory are mounted before starting watcher
 mounts_ready="1"
 dirs_to_mount="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'DIRECTORIES_TO_MOUNT' 2>/dev/null | /usr/bin/tr ':' ' ' || true)"
 
@@ -208,7 +172,6 @@ then
         "${filesync_dir}/ProcessIncomingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}"
 fi
 
-# Run S3 delta housekeeping under a cluster-wide mutex so only one node deletes expired archives
 housekeep_lock="fs-sync-housekeep-${bucket_type}"
 if "${lock_script}" acquire "${housekeep_lock}" 120
 then
@@ -218,4 +181,5 @@ then
 fi
 
 exit 0
+
 
