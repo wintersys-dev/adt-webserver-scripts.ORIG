@@ -135,3 +135,16 @@ How It Fits Together With Your Existing Webserver & Sync Engine
 If you want to wire OffloadAssetsToS3.sh into your 5-second cron loop alongside SyncWebrootDeltas.sh (and retire goofys completely), let me know:
 • What bucket_type string your MountDatastore.sh uses for DIRECTORIES_TO_MOUNT (e.g. "asset" or "mount")
 • Or whether you want the Nginx gateway (:80/:443) + Apache (127.0.0.1:8080) hardening templates next!
+
+Yes—when create_stubs="yes" is enabled, your local directory structure (DIRECTORIES_TO_MOUNT, such as /var/www/html/images) becomes a 1:1 mirror of every folder and filename in your S3 asset bucket while using virtually 0 bytes of local disk space.
+
+How the 1:1 Mirror Works
+
+• Every File & Subfolder Exists Locally as a 0-Byte Stub: Whenever a file is uploaded, OffloadAssetsToS3.sh sends the real payload to S3, deletes the heavy local file via PutToDatastore.sh ... "yes", and immediately drops a 0-byte stub (: > "${local_file}") with www-data:www-data ownership in its place.
+• CMS Media Managers Work Unchanged: Because every directory and filename exists locally, Joomla's Media Manager (scandir()), WordPress's Media Library, and PHP file_exists() / is_file() checks see the exact same file tree as S3.
+• Multi-Webserver Stub Syncing (Optional): If you want init-2 to also see those 0-byte stubs in its Joomla Media Manager, simply remove DIRECTORIES_TO_MOUNT from the rsync_excludes loop in SyncWebrootDeltas.sh—since the files are truncated to 0 bytes within 10 seconds, SyncWebrootDeltas.sh only ever tars and syncs 0-byte stubs (a few kilobytes total)!
+• Deletion Parity: If an admin deletes an image in the CMS UI, the local 0-byte stub disappears—and if you hook DeleteFromDatastore.sh into SyncWebrootDeltas.sh's DEL handler for paths inside DIRECTORIES_TO_MOUNT, deleting the stub automatically deletes the real object in S3 too.
+If you'd like to wire in that S3 cleanup when a 0-byte stub is deleted (or remove DIRECTORIES_TO_MOUNT from SyncWebrootDeltas.sh's exclude list so 0-byte stubs replicate across all webservers automatically), let me know:
+• Whether you want SyncWebrootDeltas.sh to sync the 0-byte stubs across webservers and trigger DeleteFromDatastore.sh on stub deletion
+• Or if you're ready to test OffloadAssetsToS3.sh live on init-1!
+
