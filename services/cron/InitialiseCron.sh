@@ -225,8 +225,8 @@ case "${node_hostname}" in
                                 *) sync_offset=$((last_octet % 45)) ;;
                         esac
 
-                        /bin/echo "@reboot ${HOME}/services/datastore/filesystems-sync/heavyweight/FileSystemsSyncingController.sh '/var/www/html' 'webroot-sync' ${logging}" >> "${tmp_cron}"
-                        /bin/echo "*/1 * * * * /bin/sleep ${sync_offset} && ${HOME}/services/datastore/filesystems-sync/heavyweight/FileSystemsSyncingController.sh '/var/www/html' 'webroot-sync' ${logging}" >> "${tmp_cron}"
+                        /bin/echo "@reboot ${HOME}/services/datastore/webroot-sync/FileSystemsSyncingController.sh '/var/www/html' 'webroot-sync' ${logging}" >> "${tmp_cron}"
+                        /bin/echo "*/1 * * * * /bin/sleep ${sync_offset} && ${HOME}/services/datastore/webroot-sync/FileSystemsSyncingController.sh '/var/www/html' 'webroot-sync' ${logging}" >> "${tmp_cron}"
 
                 fi
 
