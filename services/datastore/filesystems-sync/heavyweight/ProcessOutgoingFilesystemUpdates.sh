@@ -118,19 +118,19 @@ datastore_ops="${HOME}/services/datastore/operations"
 
 if [ -f "${additions_tar}" ]
 then
-        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${additions_tar}" "filesystem-sync/${bucket_type}/additions" "distributed" "no" "${target_directory}"
+        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${additions_tar}" "filesystem-sync/${bucket_type}/additions/" "distributed" "no" "${target_directory}"
         hist_tar="${sync_out_dir}/additions/additions.${machine_ip}-${processing_time}-${rnd}.tar.gz"
         /bin/mv "${additions_tar}" "${hist_tar}"
-        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${hist_tar}" "filesystem-sync/${bucket_type}/historical/additions" "distributed" "no" "${target_directory}"
+        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${hist_tar}" "filesystem-sync/${bucket_type}/historical/additions/" "distributed" "no" "${target_directory}"
         /bin/rm -f "${hist_tar}"
 fi
 
 if [ -f "${deletions_log}" ] && [ -s "${deletions_log}" ]
 then
-        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${deletions_log}" "filesystem-sync/${bucket_type}/deletions" "distributed" "no" "${target_directory}"
+        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${deletions_log}" "filesystem-sync/${bucket_type}/deletions/" "distributed" "no" "${target_directory}"
         hist_log="${sync_out_dir}/deletions/deletions.${machine_ip}-${processing_time}-${rnd}.log"
         /bin/mv "${deletions_log}" "${hist_log}"
-        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${hist_log}" "filesystem-sync/${bucket_type}/historical/deletions" "distributed" "no" "${target_directory}"
+        "${datastore_ops}/PutToDatastore.sh" "${bucket_type}" "${hist_log}" "filesystem-sync/${bucket_type}/historical/deletions/" "distributed" "no" "${target_directory}"
         /bin/rm -f "${hist_log}"
 fi
 
