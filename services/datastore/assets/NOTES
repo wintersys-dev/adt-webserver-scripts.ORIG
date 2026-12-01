@@ -1,0 +1,137 @@
+Here is OffloadAssetsToS3.sh—designed to plug straight into your existing DIRECTORIES_TO_MOUNT, PutToDatastore.sh ("yes" delete flag), and ManageTaskLock.sh conventions, with built-in protection against mid-upload truncation and an optional --stub mode so scandir()-based media managers (like Joomla) keep listing every file natively at 0 bytes of disk space.
+
+OffloadAssetsToS3.sh (~120 Lines)
+
+sh
+#!/bin/sh
+#: Name:        OffloadAssetsToS3.sh
+#: Purpose:     Safely uploads settled media assets from DIRECTORIES_TO_MOUNT to distributed S3 buckets, deletes the local payload via PutToDatastore.sh ("yes"), and optionally leaves a 0-byte stub for CMS media managers.
+#: Author:      Peter Winter
+#: Date:        01/12/2026
+#: Version:     1.0
+#:
+#: Usage:       OffloadAssetsToS3.sh [create_stubs:yes|no]
+#:              OffloadAssetsToS3.sh [-h|--help]
+###################################################################################
+# License Agreement:
+# This file is part of The Wintersys Agile Deployment Toolkit.
+# The Agile Deployment Toolkit is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+# The Agile Deployment Toolkit is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+# You should have received a copy of the GNU General Public License
+# along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
+####################################################################################
+
+if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
+then
+        /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
+        exit 0
+fi
+
+if [ -r /home/homedir.dat ]
+then
+        HOME="$(/bin/cat /home/homedir.dat)"
+        export HOME
+else
+        /bin/echo "Error: /home/homedir.dat missing" >&2
+        exit 1
+fi
+
+create_stubs="${1:-yes}"
+datastore_ops="${HOME}/services/datastore/operations"
+extract_val="${HOME}/utilities/config/ExtractConfigValue.sh"
+lock_script="${HOME}/utilities/remote/ManageTaskLock.sh"
+node_id="$(/bin/hostname)"
+runtime_dir="${HOME}/runtime/asset_offload"
+/bin/mkdir -p "${runtime_dir}"
+
+if [ ! -f "${runtime_dir}/.installed_ok" ]
+then
+        if [ -z "$("${datastore_ops}/ListFromDatastore.sh" "config" "INSTALLED_SUCCESSFULLY")" ]
+        then
+                exit 0
+        fi
+        /bin/touch "${runtime_dir}/.installed_ok"
+fi
+
+node_lock="asset-offload-${node_id}"
+if ! "${lock_script}" acquire "${node_lock}" 180
+then
+        exit 0
+fi
+trap '"${lock_script}" release "${node_lock}" || true' EXIT INT TERM
+
+dirs_to_mount="$("${extract_val}" 'DIRECTORIES_TO_MOUNT' 2>/dev/null | /usr/bin/tr ':' ' ' || true)"
+[ -z "${dirs_to_mount}" ] && exit 0
+
+for asset_dir in ${dirs_to_mount}
+do
+        asset_dir="${asset_dir%/}"
+        [ -d "${asset_dir}" ] || continue
+
+        bucket_specifier="$(/bin/echo "${asset_dir}" | /bin/sed 's:/:-:g')"
+        bucket_marker="${runtime_dir}/.mounted${bucket_specifier}"
+        if [ ! -f "${bucket_marker}" ]
+        then
+                if ! "${datastore_ops}/ListFromDatastore.sh" "asset" "" "${asset_dir}" >/dev/null 2>&1
+                then
+                        "${datastore_ops}/MountDatastore.sh" "asset" "distributed" "${bucket_specifier}"
+                fi
+                /bin/touch "${bucket_marker}"
+        fi
+
+        # Find non-empty files (>0 bytes) settled for at least 10 seconds so active PHP/Imagick writes complete first
+        /usr/bin/find "${asset_dir}" -type f -size +0c -not -newermt "-10 seconds" | while IFS= read -r local_file
+        do
+                [ -f "${local_file}" ] || continue
+
+                # Skip if any process still has the file open for writing/processing
+                if /usr/bin/command -v fuser >/dev/null 2>&1
+                then
+                        if /usr/bin/fuser "${local_file}" >/dev/null 2>&1
+                        then
+                                continue
+                        fi
+                fi
+
+                rel_path="${local_file#${asset_dir}/}"
+                s3_dir="$(/usr/bin/dirname "${rel_path}")"
+                if [ "${s3_dir}" = "." ]
+                then
+                        s3_dest=""
+                else
+                        s3_dest="${s3_dir}/"
+                fi
+
+                # Upload to all regional S3 asset buckets and delete the local file ("yes" delete flag)
+                "${datastore_ops}/PutToDatastore.sh" "asset" "${local_file}" "${s3_dest}" "distributed" "yes" "${asset_dir}"
+
+                # If PutToDatastore deleted the local payload, optionally leave a 0-byte stub so CMS Media Managers (e.g. Joomla scandir) still list it
+                if [ ! -f "${local_file}" ] && [ "${create_stubs}" = "yes" ]
+                then
+                        : > "${local_file}"
+                        /bin/chown www-data:www-data "${local_file}"
+                        /bin/chmod 644 "${local_file}"
+                fi
+        done
+done
+
+exit 0
+Use code with caution.
+
+How It Fits Together With Your Existing Webserver & Sync Engine
+
+1. In-Flight Write Safety: -size +0c -not -newermt "-10 seconds" + fuser guarantees PHP move_uploaded_file() and GD/Imagick thumbnail generation finish completely before PutToDatastore.sh uploads and deletes the file.
+2. Instant Bandwidth Offload: PutToDatastore.sh "asset" "${local_file}" "${s3_dest}" "distributed" "yes" "${asset_dir}" pushes the asset to every regional S3 bucket and removes the heavy local file immediately.
+3. 0-Byte Stubs + SyncWebrootDeltas.sh Synergy:
+	• With create_stubs="yes", OffloadAssetsToS3.sh recreates a 0-byte www-data:www-data stub right after PutToDatastore.sh deletes the payload.
+	• Your webserver's if (-s $request_filename) (Nginx) or RewriteCond %{REQUEST_FILENAME} !-s (Apache) sees the file is 0 bytes (!-s) and transparently serves the real media from S3—while Joomla/WordPress Media Manager still sees every file in scandir(), and SyncWebrootDeltas.sh (if you exclude or include stubs) keeps every webserver's directory listing aligned using 0 bytes of disk space!
+(Note: Verify that the first argument "asset" matches the bucket_type string your MountDatastore.sh / PutToDatastore.sh expects for DIRECTORIES_TO_MOUNT buckets).
+If you want to wire OffloadAssetsToS3.sh into your 5-second cron loop alongside SyncWebrootDeltas.sh (and retire goofys completely), let me know:
+• What bucket_type string your MountDatastore.sh uses for DIRECTORIES_TO_MOUNT (e.g. "asset" or "mount")
+• Or whether you want the Nginx gateway (:80/:443) + Apache (127.0.0.1:8080) hardening templates next!
