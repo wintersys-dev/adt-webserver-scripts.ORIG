@@ -249,7 +249,9 @@ del_log="${out_dir}/del.${node_id}.${now_ts}.${rnd}.log"
 : > "${add_list}"
 : > "${del_log}"
 
-/usr/bin/rsync -ri --checksum --exclude-from="${rsync_excludes}" "${target_directory}/" "${shadow_dir}/" | /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' | while IFS= read -r rel_p
+#/usr/bin/rsync -ri --checksum --exclude-from="${rsync_excludes}" "${target_directory}/" "${shadow_dir}/" | /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' | while IFS= read -r rel_p
+
+/usr/bin/rsync -rti --exclude-from="${rsync_excludes}" "${target_directory}/" "${shadow_dir}/" | /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' | while IFS= read -r rel_p
 do
         rel_p="${rel_p%/}"
         [ -z "${rel_p}" ] && continue
