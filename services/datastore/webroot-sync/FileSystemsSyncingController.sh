@@ -199,7 +199,7 @@ then
 
         if [ "${watcher_alive}" = "0" ]
         then
-                /usr/bin/nohup "${heavyweight_dir}/WatchOutgoingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}" >/dev/null 2>&1 &
+                /usr/bin/nohup "${filesync_dir}/WatchOutgoingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}" >/dev/null 2>&1 &
         fi
 fi
 
