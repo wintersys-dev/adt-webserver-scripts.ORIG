@@ -156,7 +156,7 @@ bucket_specifier="$(/bin/echo "${target_directory}" | /bin/sed 's:/:-:g')"
 # Replay historical updates first if needed before starting outgoing watcher
 if [ "${historical}" = "1" ]
 then
-        "${heavyweight_dir}/ProcessIncomingHistoricalFilesystemUpdates.sh" "${target_directory}" "${bucket_type}"
+        "${filesync_dir}/ProcessIncomingHistoricalFilesystemUpdates.sh" "${target_directory}" "${bucket_type}"
 fi
 
 # Verify all configured DIRECTORIES_TO_MOUNT under target_directory are mounted before starting watcher
@@ -205,15 +205,15 @@ fi
 
 if [ "${historical}" = "0" ]
 then
-        "${heavyweight_dir}/ProcessIncomingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}"
+        "${filesync_dir}/ProcessIncomingFilesystemUpdates.sh" "${target_directory}" "${bucket_type}"
 fi
 
 # Run S3 delta housekeeping under a cluster-wide mutex so only one node deletes expired archives
 housekeep_lock="fs-sync-housekeep-${bucket_type}"
 if "${lock_script}" acquire "${housekeep_lock}" 120
 then
-        "${heavyweight_dir}/HousekeepAdditionsSyncing.sh" "${target_directory}" "${bucket_type}" || true
-        "${heavyweight_dir}/HousekeepDeletionsSyncing.sh" "${target_directory}" "${bucket_type}" || true
+        "${filesync_dir}/HousekeepAdditionsSyncing.sh" "${target_directory}" "${bucket_type}" || true
+        "${filesync_dir}/HousekeepDeletionsSyncing.sh" "${target_directory}" "${bucket_type}" || true
         "${lock_script}" release "${housekeep_lock}" || true
 fi
 
