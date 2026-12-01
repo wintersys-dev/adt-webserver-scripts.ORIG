@@ -1,0 +1,431 @@
+Here is the complete, self-contained Database-Backed Filesystem Delta Engine—supporting both MySQL/MariaDB and PostgreSQL, driven by lightweight inotifywait + periodic manifest reconciliation, and replacing all S3 listing/historical/housekeeping scripts with a single auto-increment SQL table (adt_filesystem_deltas).
+To keep the code boxes compact so nothing overflows your browser display, I've split this into 2 clean scripts:
+1. SyncFilesystemWithDB.sh (Schema auto-creation, delta producer/pusher, delta puller/applier, and retention cleanup—one unified script!)
+2. WatchFilesystemForDB.sh (Lightweight POSIX inotifywait + 15-minute manifest drift watcher that calls SyncFilesystemWithDB.sh push)
+
+1. SyncFilesystemWithDB.sh (Part 1 of 2 — Setup, Auto-Schema & push Delta Producer)
+
+sh
+#!/bin/sh
+#: Name:        SyncFilesystemWithDB.sh
+#: Purpose:     Pushes and pulls compressed filesystem delta tarballs and deletion lists via MySQL/MariaDB or PostgreSQL.
+#: Author:      Peter Winter
+#: Date:        01/12/2026
+#: Version:     1.0
+#:
+#: Usage:       SyncFilesystemWithDB.sh <push|pull|housekeep> "<target_directory>" "<bucket_type>" [event_batch_file]
+###################################################################################
+
+if [ -r /home/homedir.dat ]
+then
+        HOME="$(/bin/cat /home/homedir.dat)"
+        export HOME
+else
+        /bin/echo "Error: /home/homedir.dat missing" >&2
+        exit 1
+fi
+
+action="${1}"
+target_directory="${2%/}"
+bucket_type="${3}"
+batch_file="${4}"
+
+if [ -z "${action}" ] || [ -z "${target_directory}" ] || [ -z "${bucket_type}" ]
+then
+        /bin/echo "Usage: $0 <push|pull|housekeep> <target_directory> <bucket_type> [event_batch_file]" >&2
+        exit 1
+fi
+
+datastore_ops="${HOME}/services/datastore/operations"
+extract_val="${HOME}/utilities/config/ExtractConfigValue.sh"
+lock_script="${HOME}/utilities/remote/ManageTaskLock.sh"
+machine_ip="$("${HOME}/utilities/processing/GetIP.sh")"
+node_id="$(/bin/hostname)"
+
+# Wait until initial installation completes
+if [ -z "$("${datastore_ops}/ListFromDatastore.sh" "config" "INSTALLED_SUCCESSFULLY")" ]
+then
+        exit 0
+fi
+
+# Detect MySQL/MariaDB vs PostgreSQL
+db_type="$("${extract_val}" 'DATABASE_INSTALLATION_TYPE' 2>/dev/null || true)"
+dbaas_type="$("${extract_val}" 'DATABASE_DBaaS_INSTALLATION_TYPE' 2>/dev/null || true)"
+db_engine="mysql"
+case "${db_type}:${dbaas_type}" in
+        *Postgres*|*postgres*) db_engine="postgres" ;;
+esac
+
+run_sql() {
+        if [ "${db_engine}" = "postgres" ]
+        then
+                "${HOME}/utilities/remote/ConnectToRemotePostgres.sh" -t -A -F '	'
+        else
+                "${HOME}/utilities/remote/ConnectToRemoteMySQL.sh" -N -B
+        fi
+}
+
+sync_dir="${HOME}/runtime/filesystem_sync/${bucket_type}"
+last_id_file="${sync_dir}/.last_applied_id"
+incoming_guard="${sync_dir}/.applying_incoming"
+/bin/mkdir -p "${sync_dir}"
+
+# Auto-create delta table once on first run
+schema_marker="${sync_dir}/.db_schema_ready"
+if [ ! -f "${schema_marker}" ]
+then
+        if [ "${db_engine}" = "postgres" ]
+        then
+                run_sql <<'EOF' >/dev/null
+CREATE TABLE IF NOT EXISTS adt_filesystem_deltas (
+    id BIGSERIAL PRIMARY KEY,
+    bucket_type VARCHAR(64) NOT NULL,
+    source_ip VARCHAR(45) NOT NULL,
+    op_type VARCHAR(8) NOT NULL,
+    payload_b64 TEXT NOT NULL,
+    created_epoch BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_adt_fs_deltas_lookup ON adt_filesystem_deltas (bucket_type, id);
+EOF
+        else
+                run_sql <<'EOF' >/dev/null
+CREATE TABLE IF NOT EXISTS adt_filesystem_deltas (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    bucket_type VARCHAR(64) NOT NULL,
+    source_ip VARCHAR(45) NOT NULL,
+    op_type VARCHAR(8) NOT NULL,
+    payload_b64 LONGTEXT NOT NULL,
+    created_epoch BIGINT NOT NULL,
+    INDEX idx_adt_fs_deltas_lookup (bucket_type, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+EOF
+        fi
+        /bin/touch "${schema_marker}"
+fi
+
+# PUSH: Pack event batch into tarball + deletion list and INSERT into DB
+if [ "${action}" = "push" ]
+then
+        [ -n "${batch_file}" ] && [ -s "${batch_file}" ] || exit 0
+
+        tmp_add="${sync_dir}/.push_add.$$"
+        tmp_del="${sync_dir}/.push_del.$$"
+        tmp_tar="${sync_dir}/.push_pkg.$$.tar.gz"
+        : > "${tmp_add}"
+        : > "${tmp_del}"
+
+        /usr/bin/sort -u "${batch_file}" | while IFS='|' read -r ev_flags full_path
+        do
+                [ -z "${full_path}" ] && continue
+                case "${full_path}" in
+                        "${target_directory}"/*) ;;
+                        *) continue ;;
+                esac
+
+                if [ -L "${full_path}" ] || [ -f "${full_path}" ]
+                then
+                        /bin/echo "${full_path}" >> "${tmp_add}"
+                elif [ -d "${full_path}" ]
+                then
+                        /usr/bin/find "${full_path}" \( -type f -o -type d -o -type l \) 2>/dev/null >> "${tmp_add}"
+                elif [ ! -e "${full_path}" ]
+                then
+                        case "${ev_flags}" in
+                                *ISDIR*) /bin/echo "DIR:${full_path}" >> "${tmp_del}" ;;
+                                *)       /bin/echo "${full_path}" >> "${tmp_del}" ;;
+                        esac
+                fi
+        done
+        /bin/rm -f "${batch_file}"
+
+        now_epoch="$(/usr/bin/date +%s)"
+
+        if [ -s "${tmp_del}" ]
+        then
+                del_b64="$(/usr/bin/sort -u "${tmp_del}" | /usr/bin/base64 | /bin/tr -d '\n')"
+                if [ -n "${del_b64}" ]
+                then
+                        /bin/echo "INSERT INTO adt_filesystem_deltas (bucket_type, source_ip, op_type, payload_b64, created_epoch) VALUES ('${bucket_type}', '${machine_ip}', 'DEL', '${del_b64}', ${now_epoch});" | run_sql >/dev/null
+                fi
+        fi
+
+        if [ -s "${tmp_add}" ]
+        then
+                /usr/bin/sort -u "${tmp_add}" > "${tmp_add}.uniq"
+                /usr/bin/tar --no-recursion -czf "${tmp_tar}" -T "${tmp_add}.uniq"
+                add_b64="$(/usr/bin/base64 < "${tmp_tar}" | /bin/tr -d '\n')"
+                if [ -n "${add_b64}" ]
+                then
+                        /bin/echo "INSERT INTO adt_filesystem_deltas (bucket_type, source_ip, op_type, payload_b64, created_epoch) VALUES ('${bucket_type}', '${machine_ip}', 'ADD', '${add_b64}', ${now_epoch});" | run_sql >/dev/null
+                fi
+        fi
+
+        /bin/rm -f "${tmp_add}" "${tmp_add}.uniq" "${tmp_del}" "${tmp_tar}"
+        exit 0
+fi
+Use code with caution.
+
+2. SyncFilesystemWithDB.sh (Part 2 of 2 — pull Applier & housekeep Retention)
+
+sh
+# PULL: Replay all unapplied rows (id > last_applied_id) in strict chronological order
+if [ "${action}" = "pull" ]
+then
+        node_lock="db-fs-pull-${node_id}-${bucket_type}"
+        if ! "${lock_script}" acquire "${node_lock}" 180
+        then
+                exit 0
+        fi
+        trap '/bin/rm -f "${incoming_guard}"; "${lock_script}" release "${node_lock}" || true' EXIT INT TERM
+
+        last_id="0"
+        [ -f "${last_id_file}" ] && last_id="$(/bin/cat "${last_id_file}" 2>/dev/null || /bin/echo "0")"
+        case "${last_id}" in ''|*[!0-9]*) last_id="0" ;; esac
+
+        rows_file="${sync_dir}/.incoming_rows.$$"
+        /bin/echo "SELECT id, source_ip, op_type, payload_b64 FROM adt_filesystem_deltas WHERE bucket_type='${bucket_type}' AND id > ${last_id} ORDER BY id ASC;" | run_sql > "${rows_file}"
+
+        if [ -s "${rows_file}" ]
+        then
+                /bin/touch "${incoming_guard}"
+                max_id="${last_id}"
+
+                while IFS='	' read -r row_id src_ip op_type payload_b64
+                do
+                        [ -z "${row_id}" ] && continue
+                        max_id="${row_id}"
+                        [ "${src_ip}" = "${machine_ip}" ] && continue
+
+                        if [ "${op_type}" = "DEL" ]
+                        then
+                                /bin/echo "${payload_b64}" | /usr/bin/base64 -d | while IFS= read -r del_entry
+                                do
+                                        [ -z "${del_entry}" ] && continue
+                                        case "${del_entry}" in
+                                                DIR:*)
+                                                        del_dir="${del_entry#DIR:}"
+                                                        del_dir="${del_dir%/}"
+                                                        case "${del_dir}" in
+                                                                "${target_directory}"/*)
+                                                                        [ -d "${del_dir}" ] && [ ! -L "${del_dir}" ] && /bin/rm -rf "${del_dir}"
+                                                                        ;;
+                                                        esac
+                                                        ;;
+                                                "${target_directory}"/*)
+                                                        if [ -L "${del_entry}" ] || [ -f "${del_entry}" ]
+                                                        then
+                                                                /bin/rm -f "${del_entry}"
+                                                        fi
+                                                        ;;
+                                        esac
+                                done
+                                /usr/bin/find "${target_directory}" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+
+                        elif [ "${op_type}" = "ADD" ]
+                        then
+                                pkg_tar="${sync_dir}/.apply_${row_id}.tar.gz"
+                                /bin/echo "${payload_b64}" | /usr/bin/base64 -d > "${pkg_tar}"
+                                /usr/bin/tar -xzf "${pkg_tar}" -C / --no-same-owner --owner=www-data --group=www-data
+
+                                /usr/bin/tar -tzf "${pkg_tar}" | while IFS= read -r rel_entry
+                                do
+                                        rel_clean="${rel_entry#./}"
+                                        rel_clean="${rel_clean#/}"
+                                        rel_clean="${rel_clean%/}"
+                                        [ -z "${rel_clean}" ] && continue
+
+                                        abs_entry="/${rel_clean}"
+                                        [ "${abs_entry}" = "${target_directory}" ] && continue
+
+                                        if [ -L "${abs_entry}" ]
+                                        then
+                                                /bin/chown -h www-data:www-data "${abs_entry}"
+                                        elif [ -d "${abs_entry}" ]
+                                        then
+                                                /bin/chown www-data:www-data "${abs_entry}"
+                                                /bin/chmod 755 "${abs_entry}"
+                                        elif [ -f "${abs_entry}" ]
+                                        then
+                                                /bin/chown www-data:www-data "${abs_entry}"
+                                                /bin/chmod 644 "${abs_entry}"
+                                        fi
+
+                                        parent_dir="$(/usr/bin/dirname "${abs_entry}")"
+                                        while [ -n "${parent_dir}" ] && [ "${parent_dir}" != "/" ] && [ "${parent_dir}" != "${target_directory}" ]
+                                        do
+                                                case "${parent_dir}" in
+                                                        "${target_directory}"/*)
+                                                                if [ -d "${parent_dir}" ]
+                                                                then
+                                                                        /bin/chown www-data:www-data "${parent_dir}"
+                                                                        /bin/chmod 755 "${parent_dir}"
+                                                                fi
+                                                                ;;
+                                                        *) break ;;
+                                                esac
+                                                parent_dir="$(/usr/bin/dirname "${parent_dir}")"
+                                        done
+                                done
+                                /bin/rm -f "${pkg_tar}"
+                        fi
+                done < "${rows_file}"
+
+                /bin/echo "${max_id}" > "${last_id_file}"
+                /bin/rm -f "${incoming_guard}"
+        fi
+
+        /bin/rm -f "${rows_file}"
+        exit 0
+fi
+
+# HOUSEKEEP: Purge delta rows older than 7 days (604800s) under cluster-wide mutex
+if [ "${action}" = "housekeep" ]
+then
+        hk_lock="db-fs-housekeep-${bucket_type}"
+        if "${lock_script}" acquire "${hk_lock}" 120
+        then
+                cutoff="$(( $(/usr/bin/date +%s) - 604800 ))"
+                /bin/echo "DELETE FROM adt_filesystem_deltas WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff};" | run_sql >/dev/null || true
+                "${lock_script}" release "${hk_lock}" || true
+        fi
+fi
+
+exit 0
+Use code with caution.
+
+3. WatchFilesystemForDB.sh + Cron Setup
+
+sh
+#!/bin/sh
+#: Name:        WatchFilesystemForDB.sh
+#: Purpose:     Lightweight POSIX inotifywait + manifest drift watcher that pushes webroot deltas into the database.
+#: Author:      Peter Winter
+#: Date:        01/12/2026
+#: Version:     1.0
+#:
+#: Usage:       WatchFilesystemForDB.sh "<target_directory>" "<bucket_type>"
+###################################################################################
+
+if [ -r /home/homedir.dat ]
+then
+        HOME="$(/bin/cat /home/homedir.dat)"
+        export HOME
+else
+        exit 1
+fi
+
+target_directory="${1%/}"
+bucket_type="${2}"
+[ -z "${target_directory}" ] || [ -z "${bucket_type}" ] && exit 1
+
+sync_dir="${HOME}/runtime/filesystem_sync/${bucket_type}"
+pid_file="${sync_dir}/.db_watcher.pid"
+event_queue="${sync_dir}/.db_event_queue.log"
+last_event_file="${sync_dir}/.db_last_event_ts"
+manifest_file="${sync_dir}/.db_state_manifest.tsv"
+last_audit_file="${sync_dir}/.db_last_audit_ts"
+incoming_guard="${sync_dir}/.applying_incoming"
+sync_script="${HOME}/services/datastore/filesystems-sync/SyncFilesystemWithDB.sh"
+
+/bin/mkdir -p "${sync_dir}"
+
+if [ -f "${pid_file}" ]
+then
+        old_pid="$(/bin/cat "${pid_file}" 2>/dev/null || true)"
+        [ -n "${old_pid}" ] && /bin/kill -0 "${old_pid}" 2>/dev/null && exit 0
+fi
+/bin/echo "$$" > "${pid_file}"
+
+exclude_regex=""
+dirs_to_mount="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'DIRECTORIES_TO_MOUNT' 2>/dev/null | /usr/bin/tr ':' ' ' || true)"
+for raw_dir in ${dirs_to_mount}
+do
+        [ -z "${raw_dir}" ] && continue
+        case "${raw_dir}" in
+                /*) m_path="${raw_dir%/}" ;;
+                *)  m_path="${target_directory}/${raw_dir#/}"
+                    m_path="${m_path%/}" ;;
+        esac
+        exclude_regex="${exclude_regex:+${exclude_regex}|}^${m_path}(/|$)"
+done
+
+build_manifest() {
+        out_m="${1}"
+        prune_expr=""
+        for raw_dir in ${dirs_to_mount}
+        do
+                [ -z "${raw_dir}" ] && continue
+                case "${raw_dir}" in
+                        /*) mp="${raw_dir%/}" ;;
+                        *)  mp="${target_directory}/${raw_dir#/}"
+                            mp="${mp%/}" ;;
+                esac
+                prune_expr="${prune_expr} -path '${mp}' -prune -o"
+        done
+        eval "/usr/bin/find '${target_directory}' ${prune_expr} -mindepth 1 \( -type f -o -type d -o -type l \) -printf '%p|%y|%s|%T@\n' 2>/dev/null" | /usr/bin/LC_ALL=C /usr/bin/sort > "${out_m}"
+}
+
+build_manifest "${manifest_file}"
+/usr/bin/date +%s > "${last_audit_file}"
+
+(
+        while true
+        do
+                /bin/sleep 1
+                now_ts="$(/usr/bin/date +%s)"
+
+                if [ -s "${event_queue}" ] && [ -f "${last_event_file}" ]
+                then
+                        last_ts="$(/bin/cat "${last_event_file}" 2>/dev/null || /bin/echo "${now_ts}")"
+                        if [ "$((now_ts - last_ts))" -ge 2 ]
+                        then
+                                batch="${event_queue}.batch.$$"
+                                /bin/mv -f "${event_queue}" "${batch}" 2>/dev/null || continue
+                                "${sync_script}" push "${target_directory}" "${bucket_type}" "${batch}" >/dev/null 2>&1 || true
+                                build_manifest "${manifest_file}"
+                        fi
+                elif [ -f "${last_audit_file}" ]
+                then
+                        last_audit="$(/bin/cat "${last_audit_file}" 2>/dev/null || /bin/echo "${now_ts}")"
+                        if [ "$((now_ts - last_audit))" -ge 900 ] && [ ! -f "${incoming_guard}" ]
+                        then
+                                new_m="${manifest_file}.new.$$"
+                                build_manifest "${new_m}"
+                                if ! /usr/bin/cmp -s "${manifest_file}" "${new_m}"
+                                then
+                                        /usr/bin/awk -F'|' 'NR==FNR { old[$1]=$0; next } !($1 in old) || old[$1] != $0 { print "CREATE|" $1 }' "${manifest_file}" "${new_m}" >> "${event_queue}"
+                                        /usr/bin/awk -F'|' 'NR==FNR { cur[$1]=1; next } !($1 in cur) { if ($2 == "d") print "DELETE,ISDIR|" $1; else print "DELETE|" $1 }' "${new_m}" "${manifest_file}" >> "${event_queue}"
+                                        /bin/echo "${now_ts}" > "${last_event_file}"
+                                fi
+                                /bin/mv -f "${new_m}" "${manifest_file}"
+                                /bin/echo "${now_ts}" > "${last_audit_file}"
+                        fi
+                fi
+        done
+) &
+flusher_pid="$!"
+trap '/bin/kill "${flusher_pid}" 2>/dev/null || true; /bin/rm -f "${pid_file}" "${event_queue}" "${last_event_file}"' EXIT INT TERM
+
+if [ -n "${exclude_regex}" ]
+then
+        /usr/bin/inotifywait -m -r -q --exclude "${exclude_regex}" -e create -e close_write -e moved_to -e moved_from -e delete --format '%e|%w%f' "${target_directory}"
+else
+        /usr/bin/inotifywait -m -r -q -e create -e close_write -e moved_to -e moved_from -e delete --format '%e|%w%f' "${target_directory}"
+fi | while IFS= read -r raw_event
+do
+        if [ ! -f "${incoming_guard}" ]
+        then
+                /bin/echo "${raw_event}" >> "${event_queue}"
+                /usr/bin/date +%s > "${last_event_file}"
+        fi
+done
+Use code with caution.
+
+Cron Entry (2 Lines Total)
+
+sh
+/bin/echo "@reboot ${HOME}/services/datastore/filesystems-sync/SyncFilesystemWithDB.sh pull '/var/www/html' 'webroot-sync' && /usr/bin/nohup ${HOME}/services/datastore/filesystems-sync/WatchFilesystemForDB.sh '/var/www/html' 'webroot-sync' >/dev/null 2>&1 &" >> "${tmp_cron}"
+/bin/echo "*/1 * * * * /bin/sleep ${sync_offset} && /usr/bin/nohup ${HOME}/services/datastore/filesystems-sync/WatchFilesystemForDB.sh '/var/www/html' 'webroot-sync' >/dev/null 2>&1 & ${HOME}/services/datastore/filesystems-sync/SyncFilesystemWithDB.sh pull '/var/www/html' 'webroot-sync' ${logging} && ${HOME}/services/datastore/filesystems-sync/SyncFilesystemWithDB.sh housekeep '/var/www/html' 'webroot-sync' >/dev/null 2>&1" >> "${tmp_cron}"
+Use code with caution.
+(Note: Verify that your ConnectToRemoteMySQL.sh and ConnectToRemotePostgres.sh forward positional flags like -N -B / -t -A -F '\t' or accept SQL on stdin—if they take the SQL string as $1 instead of stdin, let me know and I'll adjust the 4-line run_sql() wrapper to match your exact signature!).
+Paste your ConnectToRemoteMySQL.sh / ConnectToRemotePostgres.sh if you want me to make sure run_sql() matches their exact argument/stdin signature—or let me know how your live DB delta test goes!
