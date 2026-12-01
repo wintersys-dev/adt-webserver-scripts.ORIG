@@ -24,7 +24,7 @@
 
 #set -x
 ##################REMOVE THIS
-if [ ! -f /usr/bin/inotifywait ] )
+if [ ! -f /usr/bin/inotifywait ] 
 then
 apt-get install -y inotify-tools
 fi
