@@ -82,6 +82,17 @@ heavyweight_dir="${HOME}/services/datastore/filesystems-sync/heavyweight"
 lock_script="${HOME}/utilities/remote/ManageTaskLock.sh"
 node_id="$(/bin/hostname)"
 
+
+# Ensure kernel inotify limits support large webroots and bulk CMS GUI updates
+if [ ! -f /etc/sysctl.d/99-wintersys-inotify.conf ]
+then
+        {
+                /bin/echo "fs.inotify.max_user_watches=524288"
+                /bin/echo "fs.inotify.max_user_queued_events=65536"
+        } > /etc/sysctl.d/99-wintersys-inotify.conf
+        /sbin/sysctl -p /etc/sysctl.d/99-wintersys-inotify.conf >/dev/null 2>&1 || true
+fi
+
 # Ensure all runtime working and audit directories exist
 for dir in \
         "${sync_dir}/outgoing/additions" \
