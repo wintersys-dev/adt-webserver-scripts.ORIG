@@ -2,34 +2,11 @@
 #: Name:        PutToDatastore.sh
 #: Purpose:     Context-aware S3 datastore object and asset upload utility across local or distributed endpoints.
 #: Author:      Peter Winter
-#: Date:        25/11/2026
+#: Date:        01/12/2026
 #: Version:     1.0
 #:
 #: Usage:       PutToDatastore.sh <bucket_type> <file_to_put> <place_to_put> <mode> <delete> [additional_specifier]
 #:              PutToDatastore.sh [-h|--help]
-#:
-#: Parameters:
-#:   $1         [Required] Target bucket classification type (e.g., ssl, config, asset, backup-web, backup-db, ad-hoc)
-#:   $2         [Required] Absolute or relative local path of the file to upload
-#:   $3         [Required] Target destination folder path within the bucket (pass "root" for bucket root)
-#:   $4         [Required] Execution topology mode ("local" or "distributed")
-#:   $5         [Required] Post-upload local source file deletion flag ("yes" or "no")
-#:   $6         [Optional] Contextual tracking suffix or explicit bucket name for "ad-hoc" mode
-#:
-#: Environment:
-#:   HOME       Resolved automatically from /home/homedir.dat
-#:
-#: Dependencies:
-#:   - /home/homedir.dat
-#:   - ${HOME}/services/datastore/operations/ResolveBucketName.sh
-#:   - ${HOME}/utilities/config/ExtractBuildStyleValues.sh
-#:   - ${HOME}/utilities/config/ExtractConfigValue.sh
-#:   - ${HOME}/services/datastore/operations/<DATASTORETOOL>/PerformPutToDatastore.sh
-#:   - External binaries: cat, echo, grep, cut, date, dirname, mkdir, awk, tr, wc, rm
-#:
-#: Exit Codes:
-#:   0          Local payload uploaded cleanly across local or distributed datastore endpoints
-#:   1          Missing /home/homedir.dat, missing arguments, invalid mode, or missing/failed driver scripts
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -45,18 +22,15 @@
 # along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
 ####################################################################################
 
-# Exit immediately if any command exits with a non-zero status
 #set -x
 set -e
 
-# Render self-extracting help documentation when -h or --help is supplied
 if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
 then
         /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
         exit 0
 fi
 
-# Resolve the server toolkit root directory from /home/homedir.dat
 if [ -r /home/homedir.dat ]
 then
         HOME="$(/bin/cat /home/homedir.dat)"
@@ -100,7 +74,7 @@ additional_specifier="${6}"
 resolver_script="${HOME}/services/datastore/operations/ResolveBucketName.sh"
 if [ ! -f "${resolver_script}" ] || [ ! -x "${resolver_script}" ]
 then
-        status "Error: Bucket resolver script missing or not executable at ${resolver_script}"
+        /bin/echo "Error: Bucket resolver script missing or not executable at ${resolver_script}" >&2
         exit 1
 fi
 
@@ -114,12 +88,39 @@ no_tokens="$(/usr/bin/expr "${no_tokens}" + 1)"
 
 count="1"
 execution_driver="${HOME}/services/datastore/operations/${DATASTORE_TOOL}/PerformPutToDatastore.sh"
+cache_script="${HOME}/services/datastore/operations/DatastoreCache.sh"
+
+# Update local cache before driver deletes source file (supports both real files and workarea markers)
+update_local_cache() {
+        if [ -x "${cache_script}" ]
+        then
+                clean_place="${place_to_put%root}"
+                clean_place="${clean_place%/}"
+                obj_name="$(/usr/bin/basename "${file_to_put}")"
+                if [ -n "${clean_place}" ]
+                then
+                        target_key="${clean_place}/${obj_name}"
+                else
+                        target_key="${obj_name}"
+                fi
+
+                if [ -f "${file_to_put}" ]
+                then
+                        "${cache_script}" set "${bucket_type}" "${target_key}" "${file_to_put}" "${additional_specifier}" || true
+                elif [ -f "${HOME}/runtime/datastore_workarea/${file_to_put}" ]
+                then
+                        "${cache_script}" set "${bucket_type}" "${target_key}" "${HOME}/runtime/datastore_workarea/${file_to_put}" "${additional_specifier}" || true
+                fi
+        fi
+}
 
 if [ "${mode}" = "local" ]
 then
+        update_local_cache
         "${execution_driver}" "${file_to_put}" "${active_bucket}/${place_to_put}" "${delete}" "${count}"
 elif [ "${mode}" = "distributed" ]
 then
+        update_local_cache
         while [ "${count}" -le "${no_tokens}" ]
         do
                 "${execution_driver}" "${file_to_put}" "${active_bucket}/${place_to_put}" "no" "${count}"
@@ -129,3 +130,6 @@ else
         log_error "Invalid routine mode '${mode}'. Must be 'local' or 'distributed'."
         exit 1
 fi
+
+exit 0
+
