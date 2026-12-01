@@ -23,8 +23,11 @@
 ####################################################################################
 
 #set -x
-
+##################REMOVE THIS
+if [ ! -f /usr/bin/inotifywait ] )
+then
 apt-get install -y inotify-tools
+fi
 
 if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
 then
