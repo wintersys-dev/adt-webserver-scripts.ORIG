@@ -217,16 +217,8 @@ case "${node_hostname}" in
 
                 if [ "$("${config_checker}" "SYNCWEBROOTS:1")" = "1" ]
                 then
-                        # Calculate deterministic per-node stagger (0-44s) from private IP last octet
-                        machine_ip="$("${HOME}/utilities/processing/GetIP.sh")"
-                        last_octet="$(/bin/echo "${machine_ip}" | /usr/bin/awk -F'.' '{print $NF}')"
-                        case "${last_octet}" in
-                                ''|*[!0-9]*) sync_offset=0 ;;
-                                *) sync_offset=$((last_octet % 45)) ;;
-                        esac
-
                         /bin/echo "@reboot ${HOME}/services/datastore/filesystems-sync/SyncWebrootDeltas.sh sync '/var/www/html' 'webroot-sync' ${logging}" >> "${tmp_cron}"
-                        /bin/echo "*/1 * * * * /bin/sleep ${sync_offset} && ${HOME}/services/datastore/filesystems-sync/SyncWebrootDeltas.sh sync '/var/www/html' 'webroot-sync' ${logging} && ${HOME}/services/datastore/filesystems-sync/SyncWebrootDeltas.sh housekeep '/var/www/html' 'webroot-sync' >/dev/null 2>&1" >> "${tmp_cron}"
+                        /bin/echo "*/1 * * * * end=\$(( \$(/usr/bin/date +\\%s) + 55 )); while [ \"\$(/usr/bin/date +\\%s)\" -lt \"\${end}\" ]; do ${HOME}/services/datastore/filesystems-sync/SyncWebrootDeltas.sh sync '/var/www/html' 'webroot-sync' ${logging}; /bin/sleep 5; done; ${HOME}/services/datastore/filesystems-sync/SyncWebrootDeltas.sh housekeep '/var/www/html' 'webroot-sync' >/dev/null 2>&1" >> "${tmp_cron}"
                 fi
 
                 # Scheduled webroot backup jobs
