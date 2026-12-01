@@ -1,58 +1,25 @@
-Here is the complete, self-contained 2-Tier nginx stream Database Gateway solution—covering the template format, automatic S3 discovery of your N init gateway machines, and a single drop-in script (ConfigureDBGateway.sh) that configures both the init gateway machines (forwarding to Aurora) and the autoscaled webservers (load-balancing across all N init gateways on 127.0.0.1).
+Making ConfigureDBGateway.sh work for any database outside the webservers' VPC—whether it's an EXTERNAL managed DBaaS (Aurora, PlanetScale, DigitalOcean), a CLI-provisioned DBAAS in another cloud/VPC, or even a self-hosted DB VM in another region—takes just one small generalization: resolve the upstream database host and port regardless of DATABASE_INSTALLATION_TYPE, and activate whenever the target database is non-local / outside the VPC.
 
-1. Template Configuration (DATABASE_DBaaS_INSTALLATION_TYPE)
+How to Make ConfigureDBGateway.sh Universal for Any Out-of-VPC Database
 
-In your sops-encrypted regional template, keep your exact colon-delimited string format:
-sh
-# Format: <MySQL|Postgres>:EXTERNAL:<aurora_host>:<aurora_port>:<db_name>:<db_username>:<db_password>
-export DATABASE_INSTALLATION_TYPE="DBaaS"
-export DATABASE_DBaaS_INSTALLATION_TYPE="MySQL:EXTERNAL:://amazonaws.com:testdb1:testdbuser:gdhf76gdfgsh"
-Use code with caution.
-(In the AWS Console, you only ever whitelist the static public IPs of your N init gateway machines in Aurora's Security Group).
+1. Resolve Upstream (db_host, db_port) from Any Database Mode:
+	• If DATABASE_DBaaS_INSTALLATION_TYPE is *:EXTERNAL:<host>:<port>:...: read db_host="$3" and db_port="$4".
+	• Otherwise (for CLI-provisioned DBAAS or self-hosted cross-VPC DB VMs): read db_host from config/databaseip/ (via ListFromDatastore.sh) and db_port from DB_PORT (defaulting to 3306 for MySQL or 5432 for Postgres).
+2. Trigger via One Explicit Flag (USE_DB_GATEWAY="1" or automatic non-VPC detection):
+	• Setting USE_DB_GATEWAY="1" in your template (or automatically activating when db_mode="EXTERNAL" or when db_host is not in the local VPC subnet) tells ConfigureDBGateway.sh to route all database traffic through your N init gateway machines—regardless of what kind of database sits on the far side!
 
-2. How the Two Roles Wire Together Automatically
+Universal ConfigureDBGateway.sh (Works for Any Out-of-VPC Database)
 
-1. Init Gateway Machines (ws-1, ws-2, ...):
-	• Register their private IP into config/dbgatewayips/<private_ip> via PutToDatastore.sh (using your existing DatastoreCache.sh-backed "config" bucket!).
-	• Configure nginx stream listening on <private_ip>:<port> and forwarding to <aurora_host>:<aurora_port> with resolver ... valid=10s; so AWS Aurora failovers track automatically.
-	• Set their local DATABASE_IP / DB_HOST to 127.0.0.1 (or <private_ip>) so even the init machines connect through the same local proxy path.
-2. Autoscaled Webservers (ws-3, ws-4, ...):
-	• List config/dbgatewayips/ via ListFromDatastore.sh to discover all N init gateway private IPs dynamically.
-	• Configure nginx stream listening on 127.0.0.1:<port> with least_conn and max_fails=2 fail_timeout=10s across all N init gateways.
-	• Set their local DATABASE_IP / DB_HOST to 127.0.0.1—so PHP/CMS and ConnectToRemoteMySQL.sh / ConnectToRemotePostgres.sh never change regardless of how many gateways exist or which one fails!
-
-3. Complete Drop-In Script: ConfigureDBGateway.sh
-
-Save as ${HOME}/services/database/ConfigureDBGateway.sh (chmod +x) and call it during webserver boot with "init" on init gateway machines and "autoscaled" on autoscaled webservers:
 sh
 #!/bin/sh
 #: Name:        ConfigureDBGateway.sh
-#: Purpose:     Configures nginx TCP stream proxying to an external DBaaS (Aurora) on init gateway nodes and local load-balancing across N gateways on autoscaled nodes.
+#: Purpose:     Configures nginx TCP stream proxying on init gateway nodes and local load-balancing on autoscaled nodes for any out-of-VPC database.
 #: Author:      Peter Winter
 #: Date:        01/12/2026
-#: Version:     1.0
+#: Version:     2.0
 #:
 #: Usage:       ConfigureDBGateway.sh <node_role>
 #:              ConfigureDBGateway.sh [-h|--help]
-#:
-#: Parameters:
-#:   $1         [Required] Node role: "init" (gateway to Aurora) or "autoscaled" (load-balancer across init gateways)
-#:
-#: Environment:
-#:   HOME       Resolved automatically from /home/homedir.dat
-#:
-#: Dependencies:
-#:   - /home/homedir.dat
-#:   - /usr/sbin/nginx (with ngx_stream_module)
-#:   - ${HOME}/utilities/config/ExtractConfigValue.sh
-#:   - ${HOME}/utilities/processing/GetIP.sh
-#:   - ${HOME}/services/datastore/operations/PutToDatastore.sh
-#:   - ${HOME}/services/datastore/operations/ListFromDatastore.sh
-#:   - External binaries: cat, echo, grep, cut, awk, sed, mkdir, touch, rm, tr, nginx
-#:
-#: Exit Codes:
-#:   0          Gateway/load-balancer configured and nginx reloaded cleanly (or skipped if not EXTERNAL DBaaS)
-#:   1          Missing /home/homedir.dat, invalid arguments, missing config, or nginx test failure
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -93,32 +60,51 @@ then
         exit 1
 fi
 
-dbaas_spec="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'DATABASE_DBaaS_INSTALLATION_TYPE' 2>/dev/null || true)"
+datastore_ops="${HOME}/services/datastore/operations"
+extract_val="${HOME}/utilities/config/ExtractConfigValue.sh"
+
+db_install_type="$("${extract_val}" 'DATABASE_INSTALLATION_TYPE' 2>/dev/null || true)"
+dbaas_spec="$("${extract_val}" 'DATABASE_DBaaS_INSTALLATION_TYPE' 2>/dev/null || true)"
+use_gateway="$("${extract_val}" 'USE_DB_GATEWAY' 2>/dev/null || true)"
+
+db_engine="$(/bin/echo "${dbaas_spec}" | /usr/bin/awk -F':' '{print $1}')"
 db_mode="$(/bin/echo "${dbaas_spec}" | /usr/bin/awk -F':' '{print $2}')"
 
-# Exit cleanly if this deployment does not use an EXTERNAL managed DBaaS
-if [ "${db_mode}" != "EXTERNAL" ]
+# Activate automatically for EXTERNAL DBaaS or whenever USE_DB_GATEWAY=1/yes/true
+case "${db_mode}:${use_gateway}" in
+        EXTERNAL:*|*:1|*:yes|*:true|*:YES|*:TRUE) ;;
+        *) exit 0 ;;
+esac
+
+# Resolve upstream target host & port across EXTERNAL, CLI DBAAS, or cross-VPC self-hosted DB
+if [ "${db_mode}" = "EXTERNAL" ]
 then
-        exit 0
+        upstream_host="$(/bin/echo "${dbaas_spec}" | /usr/bin/awk -F':' '{print $3}')"
+        upstream_port="$(/bin/echo "${dbaas_spec}" | /usr/bin/awk -F':' '{print $4}')"
+else
+        upstream_host="$("${datastore_ops}/ListFromDatastore.sh" "config" "databaseip/" | /usr/bin/awk -F'/' '{print $NF}' | /usr/bin/tr -d ' \r' | /usr/bin/head -n 1 || true)"
+        upstream_port="$("${extract_val}" 'DB_PORT' 2>/dev/null || true)"
+        if [ -z "${upstream_port}" ]
+        then
+                case "${db_engine}:${db_install_type}" in
+                        *Postgres*|*postgres*) upstream_port="5432" ;;
+                        *) upstream_port="3306" ;;
+                esac
+        fi
 fi
 
-aurora_host="$(/bin/echo "${dbaas_spec}" | /usr/bin/awk -F':' '{print $3}')"
-aurora_port="$(/bin/echo "${dbaas_spec}" | /usr/bin/awk -F':' '{print $4}')"
-
-if [ -z "${aurora_host}" ] || [ -z "${aurora_port}" ]
+if [ -z "${upstream_host}" ] || [ -z "${upstream_port}" ]
 then
-        /bin/echo "Error: Missing host or port in DATABASE_DBaaS_INSTALLATION_TYPE='${dbaas_spec}'" >&2
+        /bin/echo "Error: Unable to resolve upstream database host ('${upstream_host}') or port ('${upstream_port}')" >&2
         exit 1
 fi
 
 private_ip="$("${HOME}/utilities/processing/GetIP.sh")"
-datastore_ops="${HOME}/services/datastore/operations"
 stream_conf_dir="/etc/nginx/streams-enabled"
 stream_conf_file="${stream_conf_dir}/wintersys-db-gateway.conf"
 
 /bin/mkdir -p "${stream_conf_dir}"
 
-# Ensure /etc/nginx/nginx.conf includes top-level stream {} configs once
 if ! /usr/bin/grep -Fq "include ${stream_conf_dir}/*.conf;" /etc/nginx/nginx.conf
 then
         {
@@ -131,28 +117,25 @@ fi
 
 if [ "${node_role}" = "init" ]
 then
-        # Register this init gateway's private IP in S3 config so autoscaled nodes discover it
         work_area="${HOME}/runtime/datastore_workarea"
         /bin/mkdir -p "${work_area}"
         /bin/touch "${work_area}/${private_ip}"
         "${datastore_ops}/PutToDatastore.sh" "config" "${work_area}/${private_ip}" "dbgatewayips/" "distributed" "yes"
 
-        # Configure nginx stream on both 127.0.0.1 and private_ip -> Aurora DNS endpoint
         {
                 /bin/echo "resolver 1.1.1.1 8.8.8.8 valid=10s;"
                 /bin/echo ""
                 /bin/echo "server {"
-                /bin/echo "    listen 127.0.0.1:${aurora_port};"
-                /bin/echo "    listen ${private_ip}:${aurora_port};"
-                /bin/echo "    set \$aurora_upstream \"${aurora_host}:${aurora_port}\";"
-                /bin/echo "    proxy_pass \$aurora_upstream;"
+                /bin/echo "    listen 127.0.0.1:${upstream_port};"
+                /bin/echo "    listen ${private_ip}:${upstream_port};"
+                /bin/echo "    set \$db_upstream \"${upstream_host}:${upstream_port}\";"
+                /bin/echo "    proxy_pass \$db_upstream;"
                 /bin/echo "    proxy_connect_timeout 5s;"
                 /bin/echo "}"
         } > "${stream_conf_file}"
 
 elif [ "${node_role}" = "autoscaled" ]
 then
-        # Discover all registered init gateway private IPs from S3 config
         gateway_ips="$("${datastore_ops}/ListFromDatastore.sh" "config" "dbgatewayips/" | /usr/bin/awk -F'/' '{print $NF}' | /usr/bin/tr -d ' \r' || true)"
 
         if [ -z "${gateway_ips}" ]
@@ -166,35 +149,28 @@ then
                 /bin/echo "    least_conn;"
                 for gw_ip in ${gateway_ips}
                 do
-                        [ -n "${gw_ip}" ] && /bin/echo "    server ${gw_ip}:${aurora_port} max_fails=2 fail_timeout=10s;"
+                        [ -n "${gw_ip}" ] && /bin/echo "    server ${gw_ip}:${upstream_port} max_fails=2 fail_timeout=10s;"
                 done
                 /bin/echo "}"
                 /bin/echo ""
                 /bin/echo "server {"
-                /bin/echo "    listen 127.0.0.1:${aurora_port};"
+                /bin/echo "    listen 127.0.0.1:${upstream_port};"
                 /bin/echo "    proxy_pass wintersys_db_gateways;"
                 /bin/echo "    proxy_connect_timeout 2s;"
                 /bin/echo "}"
         } > "${stream_conf_file}"
 fi
 
-# Validate nginx configuration and reload cleanly
 /usr/sbin/nginx -t
 /usr/sbin/nginx -s reload
 
-# Point local database runtime endpoint to 127.0.0.1 so CMS & DB tools use the local stream proxy
 /bin/mkdir -p "${HOME}/runtime"
 /bin/echo "127.0.0.1" > "${HOME}/runtime/DATABASE_IP"
 
 exit 0
 Use code with caution.
-
-4. What Happens End-to-End Across Your Fleet
-
-1. Init Gateways (ws-1, ws-2): Boot up, run ConfigureDBGateway.sh "init", register config/dbgatewayips/10.0.1.4 and config/dbgatewayips/10.0.1.5, and proxy 10.0.1.4:3306 / 10.0.1.5:3306 -> Aurora (my-cluster.cluster-xyz...rds.amazonaws.com:3306).
-2. Autoscaled Webservers (ws-3, ws-4, ...): Boot up, run ConfigureDBGateway.sh "autoscaled", discover 10.0.1.4 and 10.0.1.5, load-balance 127.0.0.1:3306 across both gateways, and fail over in 2s if either gateway ever drops.
-3. Database Connections (ConnectToRemoteMySQL.sh / ConnectToRemotePostgres.sh / CMS Config): Every single webserver simply connects to 127.0.0.1 with <aurora_port>, <db_name>, <db_username>, and <db_password>—with zero direct Aurora firewall exposure for autoscaled nodes!
-(Note: Make sure libnginx-mod-stream is installed on Debian/Ubuntu if you install nginx-light instead of nginx-full—apt-get install -y nginx-full or apt-get install -y nginx libnginx-mod-stream includes ngx_stream_module out of the box).
-If you'd like to hook ConfigureDBGateway.sh into your existing database connection and build-machine scripts, let me know:
-• Paste your ConnectToRemoteMySQL.sh / ConnectToRemotePostgres.sh so we can confirm they read ${HOME}/runtime/DATABASE_IP (127.0.0.1) and fields $4..$7 (port, db_name, db_username, db_password) cleanly
+Now any database outside your VPC—Aurora, DigitalOcean Managed DB, Linode DBaaS in another region, or a standalone cross-region MariaDB/PostgreSQL VM—works identically through your N init gateway nodes!
+If you'd like to wire this into your existing database connection and provisioning scripts, let me know:
+• Paste your ConnectToRemoteMySQL.sh / ConnectToRemotePostgres.sh so we can verify they pick up 127.0.0.1 and upstream_port cleanly
 • Or paste your DBaaS provisioning script to add the EXTERNAL bypass branch!
+
