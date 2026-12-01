@@ -39,7 +39,7 @@ else
         exit 1
 fi
 
-target_directory="${1}"
+target_directory="${1%/}"
 bucket_type="${2}"
 
 if [ -z "${target_directory}" ] || [ -z "${bucket_type}" ]
@@ -156,7 +156,7 @@ then
                         # Force www-data:www-data ownership unconditionally during extraction
                         /usr/bin/tar -xzf "${archive_path}" -C / --no-same-owner --owner=www-data --group=www-data
 
-                        # Enforce www-data:www-data and 644/755 permissions on every extracted entry
+                        # Enforce www-data:www-data and 644/755 permissions on every extracted entry and all intermediate parent directories
                         /usr/bin/tar -tzf "${archive_path}" | while IFS= read -r rel_entry
                         do
                                 rel_clean="${rel_entry#./}"
@@ -180,6 +180,24 @@ then
                                         /bin/chown www-data:www-data "${abs_entry}"
                                         /bin/chmod 644 "${abs_entry}"
                                 fi
+
+                                parent_dir="$(/usr/bin/dirname "${abs_entry}")"
+                                while [ -n "${parent_dir}" ] && [ "${parent_dir}" != "/" ] && [ "${parent_dir}" != "${target_directory}" ]
+                                do
+                                        case "${parent_dir}" in
+                                                "${target_directory}"/*)
+                                                        if [ -d "${parent_dir}" ]
+                                                        then
+                                                                /bin/chown www-data:www-data "${parent_dir}"
+                                                                /bin/chmod 755 "${parent_dir}"
+                                                        fi
+                                                        ;;
+                                                *)
+                                                        break
+                                                        ;;
+                                        esac
+                                        parent_dir="$(/usr/bin/dirname "${parent_dir}")"
+                                done
                         done
                 fi
                 /bin/mv -f "${archive_path}" "${in_add_dir}/processed/${archive}"
@@ -189,3 +207,4 @@ then
 fi
 
 exit 0
+
