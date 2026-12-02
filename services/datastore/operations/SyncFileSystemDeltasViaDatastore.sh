@@ -88,6 +88,35 @@ execute_ops_sql() {
         fi
 }
 
+# Reset mode: purge all S3 objects, database index rows, shadow tree, and local state for a clean redeploy
+if [ "${operation_mode}" = "reset" ]
+then
+        reset_lock_name="fs-idx-reset-${bucket_type}"
+        if "${task_lock_script}" acquire "${reset_lock_name}" 120
+        then
+                bucket_specifier="$(/bin/echo "${webroot_dir}" | /bin/sed 's:/:-:g')"
+                "${datastore_ops_dir}/MountDatastore.sh" "${bucket_type}" "distributed" "${bucket_specifier}" >/dev/null 2>&1 || true
+
+                all_s3_keys="$("${datastore_ops_dir}/ListFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}/" "${webroot_dir}" 2>/dev/null || true)"
+                for obj_key in ${all_s3_keys}
+                do
+                        [ -n "${obj_key}" ] && "${datastore_ops_dir}/DeleteFromDatastore.sh" "${bucket_type}" "${obj_key}" "distributed" "${webroot_dir}" || true
+                done
+
+                execute_ops_sql "DELETE FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}';" >/dev/null || true
+
+                /bin/rm -rf "${shadow_webroot_dir}" \
+                            "${last_applied_id_file}" \
+                            "${sync_runtime_dir}/.bucket_mounted" \
+                            "${outgoing_staging_dir}/"* \
+                            "${incoming_staging_dir}/"* \
+                            "${sync_runtime_dir}/.pending_rows."*
+
+                "${task_lock_script}" release "${reset_lock_name}" || true
+        fi
+        exit 0
+fi
+
 # Housekeeping mode: prune deltas older than 2 months (60 days = 5184000 seconds)
 if [ "${operation_mode}" = "housekeep" ]
 then
