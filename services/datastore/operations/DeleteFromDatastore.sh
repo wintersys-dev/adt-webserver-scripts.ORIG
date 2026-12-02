@@ -2,7 +2,7 @@
 #: Name:        DeleteFromDatastore.sh
 #: Purpose:     Context-aware S3 datastore object purging and distributed multi-node deletion utility.
 #: Author:      Peter Winter
-#: Date:        01/12/2026
+#: Date:        02/12/2026
 #: Version:     1.0
 #:
 #: Usage:       DeleteFromDatastore.sh <bucket_type> <file_to_delete> <mode> [additional_specifier]
@@ -50,7 +50,6 @@ log_error()
 {
         error_msg="[$(/bin/date '+%Y-%m-%d %H:%M:%S')] ERROR: ${1}"
         /bin/echo "${error_msg}" >&2
-        
         if [ -w "${LOG_FILE}" ] || [ -w "$(/usr/bin/dirname "${LOG_FILE}")" ]
         then
                 /bin/echo "${error_msg}" >> "${LOG_FILE}"
@@ -92,17 +91,31 @@ then
         "${execution_driver}" "${active_bucket}/${file_to_delete}" "${count}"
 elif [ "${mode}" = "distributed" ]
 then
+        pids=""
+        failed="0"
         while [ "${count}" -le "${no_tokens}" ]
         do
-                "${execution_driver}" "${active_bucket}/${file_to_delete}" "${count}"
+                "${execution_driver}" "${active_bucket}/${file_to_delete}" "${count}" &
+                pids="${pids} $!"
                 count="$(/usr/bin/expr "${count}" + 1)"
         done
+        for pid in ${pids}
+        do
+                if ! wait "${pid}"
+                then
+                        failed="1"
+                fi
+        done
+        if [ "${failed}" = "1" ]
+        then
+                log_error "One or more distributed delete workers failed for ${active_bucket}/${file_to_delete}"
+                exit 1
+        fi
 else
         log_error "Invalid routine mode '${mode}'. Must be 'local' or 'distributed'."
         exit 1
 fi
 
-# Invalidate deleted entry and cached listings locally
 cache_script="${HOME}/services/datastore/operations/DatastoreCache.sh"
 if [ -x "${cache_script}" ]
 then
@@ -110,4 +123,5 @@ then
 fi
 
 exit 0
+
 
