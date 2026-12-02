@@ -316,15 +316,18 @@ staged_del_manifest="${outgoing_staging_dir}/del.${local_hostname}.${current_epo
                 fi
         done
 
-# Stage deleted items safely via rsync --delete --dry-run (skips deletions automatically on EACCES / I/O errors)
-/usr/bin/rsync -rl --dry-run --delete \
+# Stage deleted items safely via rsync -rli --dry-run --delete (collapsing subpaths under deleted directories)
+/usr/bin/rsync -rli --dry-run --delete \
         --exclude-from="${rsync_exclude_list}" \
         "${webroot_dir}/" "${shadow_webroot_dir}/" | \
-        /usr/bin/awk '/^\*deleting / { sub(/^\*deleting   */, ""); print }' | \
+        /usr/bin/awk '/^\*deleting / { sub(/^\*deleting   */, ""); sub(/\/$/, ""); if ($0 != "") print }' | \
+        /usr/bin/sort | \
+        /usr/bin/awk '
+NR == 1 { prev = $0; print; next }
+index($0, prev "/") != 1 { prev = $0; print }
+' | \
         while IFS= read -r relative_item_path
         do
-                relative_item_path="${relative_item_path%/}"
-                [ -z "${relative_item_path}" ] && continue
                 live_item_path="${webroot_dir}/${relative_item_path}"
                 shadow_item_path="${shadow_webroot_dir}/${relative_item_path}"
 
@@ -336,20 +339,16 @@ staged_del_manifest="${outgoing_staging_dir}/del.${local_hostname}.${current_epo
                         /bin/echo "${live_item_path}" >> "${staged_del_manifest}"
                 fi
         done
-        /bin/rm -f "${rsync_exclude_list}"
+/bin/rm -f "${rsync_exclude_list}"
 
+if [ -s "${staged_del_manifest}" ]
+then
+        datastore_del_key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${staged_del_manifest}")"
+        insert_del_sql="INSERT INTO adt_ops.adt_filesystem_delta_index"
+        insert_del_sql="${insert_del_sql} (bucket_type, source_node, op_type, s3_key, created_epoch)"
+        insert_del_sql="${insert_del_sql} VALUES ('${bucket_type}', '${local_hostname}', 'DEL', '${datastore_del_key}', ${current_epoch});"
 
-
-
-
-        if [ -s "${staged_del_manifest}" ]
-        then
-                datastore_del_key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${staged_del_manifest}")"
-                insert_del_sql="INSERT INTO adt_ops.adt_filesystem_delta_index"
-                insert_del_sql="${insert_del_sql} (bucket_type, source_node, op_type, s3_key, created_epoch)"
-                insert_del_sql="${insert_del_sql} VALUES ('${bucket_type}', '${local_hostname}', 'DEL', '${datastore_del_key}', ${current_epoch});"
-
-                if "${datastore_ops_dir}/PutToDatastore.sh" "${bucket_type}" "${staged_del_manifest}" \
+        if "${datastore_ops_dir}/PutToDatastore.sh" "${bucket_type}" "${staged_del_manifest}" \
                         "filesystem-sync/${bucket_type}/" "distributed" "no" "${webroot_dir}" && \
                         execute_ops_sql "${insert_del_sql}" >/dev/null
         then
@@ -379,12 +378,12 @@ staged_del_manifest="${outgoing_staging_dir}/del.${local_hostname}.${current_epo
                         if "${datastore_ops_dir}/PutToDatastore.sh" "${bucket_type}" "${staged_add_archive}" \
                                 "filesystem-sync/${bucket_type}/" "distributed" "no" "${webroot_dir}" && \
                                 execute_ops_sql "${insert_add_sql}" >/dev/null
-                        then
-                                /usr/bin/rsync -a --ignore-missing-args --files-from="${staged_add_rel_list}" "${webroot_dir}/" "${shadow_webroot_dir}/"
+                then
+                        /usr/bin/rsync -a --ignore-missing-args --files-from="${staged_add_rel_list}" "${webroot_dir}/" "${shadow_webroot_dir}/"
                         fi
                 fi
         fi
 
-        /bin/rm -f "${staged_add_rel_list}" "${staged_add_tar_list}" "${staged_add_archive}" "${staged_del_rel_list}" "${staged_del_manifest}"
+/bin/rm -f "${staged_add_rel_list}" "${staged_add_tar_list}" "${staged_add_archive}" "${staged_del_rel_list}" "${staged_del_manifest}"
 
-        exit 0
+exit 0
