@@ -55,6 +55,7 @@ local_hostname="$(/bin/hostname)"
 datastore_ops_dir="${HOME}/services/datastore/operations"
 extract_config_script="${HOME}/utilities/config/ExtractConfigValue.sh"
 task_lock_script="${HOME}/utilities/remote/ManageTaskLock.sh"
+enforce_perms_script="${HOME}/security/EnforcePermissions.sh"
 
 sync_runtime_dir="${HOME}/runtime/filesystem_sync/${bucket_type}"
 outgoing_staging_dir="${sync_runtime_dir}/outgoing"
