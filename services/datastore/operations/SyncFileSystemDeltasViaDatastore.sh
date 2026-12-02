@@ -148,6 +148,8 @@ then
         exit 0
 fi
 
+[ ! -f "${HOME}/runtime/WEBSERVER_READY" ] && exit 0
+
 node_sync_lock_name="fs-idx-sync-${local_hostname}-${bucket_type}"
 "${task_lock_script}" acquire "${node_sync_lock_name}" 180 || exit 0
 trap '"${task_lock_script}" release "${node_sync_lock_name}" || true' EXIT INT TERM
