@@ -97,22 +97,24 @@ then
                 bucket_specifier="$(/bin/echo "${webroot_dir}" | /bin/sed 's:/:-:g')"
                 "${datastore_ops_dir}/MountDatastore.sh" "${bucket_type}" "distributed" "${bucket_specifier}" >/dev/null 2>&1 || true
 
-                all_s3_keys="$("${datastore_ops_dir}/ListFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}/" "${webroot_dir}" 2>/dev/null || true)"
-                for obj_key in ${all_s3_keys}
+                bucket_s3_files="$("${datastore_ops_dir}/ListFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}" "${webroot_dir}" 2>/dev/null || true)"
+                for obj_name in ${bucket_s3_files}
                 do
-                        [ -n "${obj_key}" ] && "${datastore_ops_dir}/DeleteFromDatastore.sh" "${bucket_type}" "${obj_key}" "distributed" "${webroot_dir}" || true
-                done
+                        [ -n "${obj_name}" ] && "${datastore_ops_dir}/DeleteFromDatastore.sh" \
+                                "${bucket_type}" "filesystem-sync/${bucket_type}/${obj_name}" \
+                                "distributed" "${webroot_dir}" || true
+                        done
 
-                execute_ops_sql "DELETE FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}';" >/dev/null || true
+                        execute_ops_sql "DELETE FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}';" >/dev/null || true
 
-                /bin/rm -rf "${shadow_webroot_dir}" \
-                            "${last_applied_id_file}" \
-                            "${sync_runtime_dir}/.bucket_mounted" \
-                            "${outgoing_staging_dir}/"* \
-                            "${incoming_staging_dir}/"* \
-                            "${sync_runtime_dir}/.pending_rows."*
+                        /bin/rm -rf "${shadow_webroot_dir}" \
+                                "${last_applied_id_file}" \
+                                "${sync_runtime_dir}/.bucket_mounted" \
+                                "${outgoing_staging_dir}/"* \
+                                "${incoming_staging_dir}/"* \
+                                "${sync_runtime_dir}/.pending_rows."*
 
-                "${task_lock_script}" release "${reset_lock_name}" || true
+                        "${task_lock_script}" release "${reset_lock_name}" || true
         fi
         exit 0
 fi
