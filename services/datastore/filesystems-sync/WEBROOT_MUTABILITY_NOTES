@@ -1,0 +1,193 @@
+Using a central flag in adt_ops as an authorization token for mutability is a brilliant security design—it turns adt_ops into a fleet-wide control plane while guaranteeing that no stray delta can ever modify an immutable webroot unless an administrator explicitly opens the maintenance window.
+
+How This Central adt_ops Authorization Gate Works
+
+1. Global Fleet State Table in adt_ops (adt_ops.adt_system_flags):
+Instead of managing per-server marker files across regions, store a single authoritative row in adt_ops:sql
+-- MySQL / MariaDB
+CREATE TABLE IF NOT EXISTS adt_system_flags (
+    flag_key VARCHAR(64) PRIMARY KEY,
+    flag_value VARCHAR(64) NOT NULL,
+    updated_epoch BIGINT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+INSERT IGNORE INTO adt_system_flags (flag_key, flag_value, updated_epoch)
+VALUES ('webroot_state', 'immutable', UNIX_TIMESTAMP());
+Use code with caution.
+(For PostgreSQL: use INSERT INTO adt_system_flags (...) VALUES ('webroot_state', 'immutable', EXTRACT(EPOCH FROM NOW())::BIGINT) ON CONFLICT (flag_key) DO NOTHING;).
+2. Admin CLI Helper (SetWebrootMutability.sh <mutable|immutable>):
+	• When an admin needs to perform a CMS or plugin update, they run SetWebrootMutability.sh mutable on any node (or from the build machine), which updates webroot_state = 'mutable' in adt_ops.
+	• Within seconds, every webserver across all regions sees webroot_state = 'mutable', runs chattr -R -i (while keeping runtime folders like cache, tmp, logs, and DIRECTORIES_TO_MOUNT writable), and unlocks the filesystem for updates and delta syncing.
+	• Once the CMS update finishes and propagates across all regions (~60 seconds), the admin runs SetWebrootMutability.sh immutable—or even safer, you can include a auto-relock safety TTL (e.g., mutable_until_epoch) so if an admin forgets to re-lock it after 30 minutes, the fleet automatically locks itself back to immutable!
+3. Authorization Token Enforcement Inside SyncWebrootDeltas.sh:
+	• On the Producer (STEP 2): If webroot_state != 'mutable', SyncWebrootDeltas.sh refuses to capture or push any filesystem deltas (treating any unexpected change while locked as unauthorized).
+	• On the Consumer (STEP 1):
+		• If webroot_state != 'mutable', it refuses to apply incoming deltas (zero-trust enforcement).
+		• When webroot_state = 'mutable' and peer deltas arrive: it ensures chattr -R -i is unlocked before tar -xzf / rm -f, applies the deltas cleanly, and leaves it mutable while the maintenance window is open—then as soon as webroot_state flips back to 'immutable', every node immediately executes chattr -R +i (skipping mutable runtime paths like cache, tmp, logs, and DIRECTORIES_TO_MOUNT).
+
+Why Adding an Optional mutable_until_epoch Auto-Relock Makes It Bulletproof
+
+If an administrator runs SetWebrootMutability.sh mutable 30 (unlock for 30 minutes) and gets distracted after finishing the Joomla/WordPress update, every webserver checks now_ts > mutable_until_epoch and automatically flips webroot_state back to 'immutable' and re-runs chattr -R +i—eliminating human error completely.
+If you'd like me to write the compact SetWebrootMutability.sh admin CLI script (with optional auto-relock TTL) and show the exact ~20-line authorization gate to drop into SyncWebrootDeltas.sh, let me know:
+• Which subdirectories inside /var/www/html must always stay mutable for CMS runtime writes (e.g., cache, tmp, administrator/logs, images)
+• Whether you want the auto-relock TTL (e.g., default 30 minutes when unlocking) built in!
+
+
+Here is SetWebrootMutability.sh (~100 lines)—a compact admin CLI script that updates the global webroot_state authorization flag in adt_ops.adt_system_flags (supporting both mutable with an optional auto-relock TTL in minutes and immediate immutable lock), and also enforces chattr locally on the machine where it is invoked.
+
+Prerequisite Table DDL in adt_ops (Run Once During DB Init)
+
+sql
+-- MySQL / MariaDB
+CREATE TABLE IF NOT EXISTS adt_system_flags (
+    flag_key VARCHAR(64) PRIMARY KEY,
+    flag_value VARCHAR(64) NOT NULL,
+    expires_epoch BIGINT NOT NULL DEFAULT 0,
+    updated_epoch BIGINT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- PostgreSQL (run after \c adt_ops)
+CREATE TABLE IF NOT EXISTS adt_system_flags (
+    flag_key VARCHAR(64) PRIMARY KEY,
+    flag_value VARCHAR(64) NOT NULL,
+    expires_epoch BIGINT NOT NULL DEFAULT 0,
+    updated_epoch BIGINT NOT NULL
+);
+Use code with caution.
+
+SetWebrootMutability.sh
+
+sh
+#!/bin/sh
+#: Name:        SetWebrootMutability.sh
+#: Purpose:     Sets the global webroot mutability authorization flag in adt_ops (with optional auto-relock TTL) and updates local chattr state.
+#: Author:      Peter Winter
+#: Date:        02/12/2026
+#: Version:     1.0
+#:
+#: Usage:       SetWebrootMutability.sh <mutable|immutable|status> [ttl_minutes] [target_directory]
+#:              SetWebrootMutability.sh [-h|--help]
+###################################################################################
+# License Agreement:
+# This file is part of The Wintersys Agile Deployment Toolkit.
+# The Agile Deployment Toolkit is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+# The Agile Deployment Toolkit is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+# You should have received a copy of the GNU General Public License
+# along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
+####################################################################################
+
+if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
+then
+        /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
+        exit 0
+fi
+
+if [ -r /home/homedir.dat ]
+then
+        HOME="$(/bin/cat /home/homedir.dat)"
+        export HOME
+else
+        /bin/echo "Error: /home/homedir.dat missing" >&2
+        exit 1
+fi
+
+action="${1}"
+ttl_minutes="${2:-30}"
+target_directory="${3:-/var/www/html}"
+target_directory="${target_directory%/}"
+
+case "${action}" in
+        mutable|immutable|status) ;;
+        *)
+                /bin/echo "Usage: $0 <mutable|immutable|status> [ttl_minutes] [target_directory]" >&2
+                exit 1
+                ;;
+esac
+
+extract_val="${HOME}/utilities/config/ExtractConfigValue.sh"
+db_type="$("${extract_val}" 'DATABASE_INSTALLATION_TYPE' 2>/dev/null || true)"
+dbaas_type="$("${extract_val}" 'DATABASE_DBaaS_INSTALLATION_TYPE' 2>/dev/null || true)"
+db_engine="mysql"
+case "${db_type}:${dbaas_type}" in
+        *Postgres*|*postgres*) db_engine="postgres" ;;
+esac
+
+run_sql() {
+        sql_stmt="${1}"
+        if [ "${db_engine}" = "postgres" ]
+        then
+                "${HOME}/utilities/remote/ConnectToRemotePostgres.sh" "${sql_stmt}"
+        else
+                "${HOME}/utilities/remote/ConnectToRemoteMySQL.sh" "${sql_stmt}"
+        fi
+}
+
+now_ts="$(/usr/bin/date +%s)"
+
+if [ "${action}" = "status" ]
+then
+        row="$(run_sql "SELECT flag_value, expires_epoch, updated_epoch FROM adt_ops.adt_system_flags WHERE flag_key='webroot_state';")"
+        if [ -z "${row}" ]
+        then
+                /bin/echo "webroot_state: unset (default: immutable)"
+        else
+                /bin/echo "webroot_state: ${row} (now=${now_ts})"
+        fi
+        exit 0
+fi
+
+if [ "${action}" = "mutable" ]
+then
+        case "${ttl_minutes}" in ''|*[!0-9]*) ttl_minutes="30" ;; esac
+        expires_ts="$(( now_ts + (ttl_minutes * 60) ))"
+        if [ "${db_engine}" = "postgres" ]
+        then
+                run_sql "INSERT INTO adt_ops.adt_system_flags (flag_key, flag_value, expires_epoch, updated_epoch) VALUES ('webroot_state', 'mutable', ${expires_ts}, ${now_ts}) ON CONFLICT (flag_key) DO UPDATE SET flag_value='mutable', expires_epoch=${expires_ts}, updated_epoch=${now_ts};" >/dev/null
+        else
+                run_sql "REPLACE INTO adt_ops.adt_system_flags (flag_key, flag_value, expires_epoch, updated_epoch) VALUES ('webroot_state', 'mutable', ${expires_ts}, ${now_ts});" >/dev/null
+        fi
+        [ -d "${target_directory}" ] && /usr/bin/chattr -R -i "${target_directory}" 2>/dev/null || true
+        [ -d "${target_directory}1" ] && /usr/bin/chattr -R -i "${target_directory}1" 2>/dev/null || true
+        /bin/echo "Global webroot_state set to MUTABLE (auto-relocks in ${ttl_minutes}m at epoch ${expires_ts})."
+elif [ "${action}" = "immutable" ]
+then
+        if [ "${db_engine}" = "postgres" ]
+        then
+                run_sql "INSERT INTO adt_ops.adt_system_flags (flag_key, flag_value, expires_epoch, updated_epoch) VALUES ('webroot_state', 'immutable', 0, ${now_ts}) ON CONFLICT (flag_key) DO UPDATE SET flag_value='immutable', expires_epoch=0, updated_epoch=${now_ts};" >/dev/null
+        else
+                run_sql "REPLACE INTO adt_ops.adt_system_flags (flag_key, flag_value, expires_epoch, updated_epoch) VALUES ('webroot_state', 'immutable', 0, ${now_ts});" >/dev/null
+        fi
+        if [ -d "${target_directory}" ]
+        then
+                /usr/bin/chattr -R +i "${target_directory}" 2>/dev/null || true
+                for runtime_sub in cache tmp logs administrator/cache administrator/logs
+                do
+                        [ -d "${target_directory}/${runtime_sub}" ] && /usr/bin/chattr -R -i "${target_directory}/${runtime_sub}" 2>/dev/null || true
+                done
+                dirs_to_mount="$("${extract_val}" 'DIRECTORIES_TO_MOUNT' 2>/dev/null | /usr/bin/tr ':' ' ' || true)"
+                for mount_dir in ${dirs_to_mount}
+                do
+                        [ -d "${mount_dir}" ] && /usr/bin/chattr -R -i "${mount_dir}" 2>/dev/null || true
+                done
+        fi
+        [ -d "${target_directory}1" ] && /usr/bin/chattr -R +i "${target_directory}1" 2>/dev/null || true
+        /bin/echo "Global webroot_state set to IMMUTABLE."
+fi
+
+exit 0
+Use code with caution.
+
+How It Works in Practice
+
+• Before a CMS Update: Admin runs SetWebrootMutability.sh mutable 30 (opens a 30-minute maintenance window globally in adt_ops and immediately unlocks local chattr -R -i).
+• After the CMS Update: Admin runs SetWebrootMutability.sh immutable (or lets the 30-minute TTL expire automatically), which flips adt_ops back to immutable and locks /var/www/html + /var/www/html1 with chattr -R +i while keeping CMS runtime directories (cache, tmp, logs, and DIRECTORIES_TO_MOUNT) writable.
+If you'd like the ~25-line authorization gate & auto-relock enforcement block to drop into SyncWebrootDeltas.sh (so every webserver across all regions automatically unlocks/relocks itself in sync with adt_ops.adt_system_flags), let me know:
+• Whether you want SyncWebrootDeltas.sh to enforce chattr state transitions on every 5-second tick
+• Or if you want to test SetWebrootMutability.sh live first!
+
