@@ -338,17 +338,19 @@ staged_del_manifest="${outgoing_staging_dir}/del.${local_hostname}.${current_epo
 
         if [ -s "${staged_add_tar_list}" ]
         then
-                /usr/bin/tar --no-recursion -czf "${staged_add_archive}" -T "${staged_add_tar_list}"
-                datastore_add_key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${staged_add_archive}")"
-                insert_add_sql="INSERT INTO adt_ops.adt_filesystem_delta_index"
-                insert_add_sql="${insert_add_sql} (bucket_type, source_node, op_type, s3_key, created_epoch)"
-                insert_add_sql="${insert_add_sql} VALUES ('${bucket_type}', '${local_hostname}', 'ADD', '${datastore_add_key}', ${current_epoch});"
+                if /usr/bin/tar --no-recursion --ignore-failed-read -czf "${staged_add_archive}" -T "${staged_add_tar_list}" 2>/dev/null && [ -s "${staged_add_archive}" ]
+                then
+                        datastore_add_key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${staged_add_archive}")"
+                        insert_add_sql="INSERT INTO adt_ops.adt_filesystem_delta_index"
+                        insert_add_sql="${insert_add_sql} (bucket_type, source_node, op_type, s3_key, created_epoch)"
+                        insert_add_sql="${insert_add_sql} VALUES ('${bucket_type}', '${local_hostname}', 'ADD', '${datastore_add_key}', ${current_epoch});"
 
-                if "${datastore_ops_dir}/PutToDatastore.sh" "${bucket_type}" "${staged_add_archive}" \
-                        "filesystem-sync/${bucket_type}/" "distributed" "no" "${webroot_dir}" && \
-                        execute_ops_sql "${insert_add_sql}" >/dev/null
-        then
-                /usr/bin/rsync -a --files-from="${staged_add_rel_list}" "${webroot_dir}/" "${shadow_webroot_dir}/"
+                        if "${datastore_ops_dir}/PutToDatastore.sh" "${bucket_type}" "${staged_add_archive}" \
+                                "filesystem-sync/${bucket_type}/" "distributed" "no" "${webroot_dir}" && \
+                                execute_ops_sql "${insert_add_sql}" >/dev/null
+                        then
+                                /usr/bin/rsync -a --ignore-missing-args --files-from="${staged_add_rel_list}" "${webroot_dir}/" "${shadow_webroot_dir}/"
+                        fi
                 fi
         fi
 
