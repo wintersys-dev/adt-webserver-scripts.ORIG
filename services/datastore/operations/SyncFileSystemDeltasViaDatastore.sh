@@ -102,7 +102,6 @@ then
         fi
         exit 0
 fi
-
 node_sync_lock_name="fs-idx-sync-${local_hostname}-${bucket_type}"
 "${task_lock_script}" acquire "${node_sync_lock_name}" 180 || exit 0
 trap '"${task_lock_script}" release "${node_sync_lock_name}" || true' EXIT INT TERM
@@ -212,7 +211,6 @@ then
         done < "${pending_deltas_file}"
 fi
 /bin/rm -f "${pending_deltas_file}"
-
 # STEP 2: Diff local webroot against shadow tree, publish delta, and commit shadow update on success
 rsync_exclude_list="${outgoing_staging_dir}/.excludes.$$"
 : > "${rsync_exclude_list}"
@@ -237,7 +235,6 @@ then
 fi
 
 current_epoch="$(/usr/bin/date +%s)"
-settle_cutoff_epoch="$((current_epoch - 1))"
 random_suffix="$(/usr/bin/shuf -i1000-9999 -n1)"
 staged_add_rel_list="${outgoing_staging_dir}/add.${local_hostname}.${current_epoch}.${random_suffix}.rel"
 staged_add_tar_list="${outgoing_staging_dir}/add.${local_hostname}.${current_epoch}.${random_suffix}.list"
@@ -249,20 +246,14 @@ staged_del_manifest="${outgoing_staging_dir}/del.${local_hostname}.${current_epo
 : > "${staged_del_rel_list}"
 : > "${staged_del_manifest}"
 
-# Stage added or modified items (skipping files modified within the last 1 second to avoid torn writes)
-/usr/bin/rsync -ri --checksum --exclude-from="${rsync_exclude_list}" "${webroot_dir}/" "${shadow_webroot_dir}/" | \
+# Stage added or modified items without modifying shadow_webroot_dir yet
+/usr/bin/rsync -rli --checksum --exclude-from="${rsync_exclude_list}" "${webroot_dir}/" "${shadow_webroot_dir}/" | \
         /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' | \
         while IFS= read -r relative_item_path
 do
         relative_item_path="${relative_item_path%/}"
         [ -z "${relative_item_path}" ] && continue
         live_item_path="${webroot_dir}/${relative_item_path}"
-
-        if [ -f "${live_item_path}" ] && [ ! -L "${live_item_path}" ]
-        then
-                item_mtime="$(/usr/bin/stat -c %Y "${live_item_path}" 2>/dev/null || /bin/echo "0")"
-                [ "${item_mtime}" -ge "${settle_cutoff_epoch}" ] && continue
-        fi
 
         if [ -L "${live_item_path}" ] || [ -f "${live_item_path}" ] || [ -d "${live_item_path}" ]
         then
@@ -272,7 +263,7 @@ do
 done
 
 # Stage deleted items without modifying shadow_webroot_dir yet
-/usr/bin/rsync -ri --dry-run --ignore-existing --exclude-from="${rsync_exclude_list}" "${shadow_webroot_dir}/" "${webroot_dir}/" | \
+/usr/bin/rsync -rli --dry-run --ignore-existing --exclude-from="${rsync_exclude_list}" "${shadow_webroot_dir}/" "${webroot_dir}/" | \
         /usr/bin/awk '/^(>f|>L|cd)/ { $1=""; sub(/^ /, ""); print }' | \
         while IFS= read -r relative_item_path
 do
