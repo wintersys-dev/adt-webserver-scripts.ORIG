@@ -2,7 +2,7 @@
 #: Name:        PutToDatastore.sh
 #: Purpose:     Context-aware S3 datastore object and asset upload utility across local or distributed endpoints.
 #: Author:      Peter Winter
-#: Date:        01/12/2026
+#: Date:        02/12/2026
 #: Version:     1.0
 #:
 #: Usage:       PutToDatastore.sh <bucket_type> <file_to_put> <place_to_put> <mode> <delete> [additional_specifier]
@@ -50,7 +50,6 @@ log_error()
 {
         error_msg="[$(/bin/date '+%Y-%m-%d %H:%M:%S')] ERROR: ${1}"
         /bin/echo "${error_msg}" >&2
-        
         if [ -w "${LOG_FILE}" ] || [ -w "$(/usr/bin/dirname "${LOG_FILE}")" ]
         then
                 /bin/echo "${error_msg}" >> "${LOG_FILE}"
@@ -90,7 +89,6 @@ count="1"
 execution_driver="${HOME}/services/datastore/operations/${DATASTORE_TOOL}/PerformPutToDatastore.sh"
 cache_script="${HOME}/services/datastore/operations/DatastoreCache.sh"
 
-# Update local cache before driver deletes source file (supports both real files and workarea markers)
 update_local_cache() {
         if [ -x "${cache_script}" ]
         then
@@ -121,15 +119,35 @@ then
 elif [ "${mode}" = "distributed" ]
 then
         update_local_cache
+        pids=""
+        failed="0"
         while [ "${count}" -le "${no_tokens}" ]
         do
-                "${execution_driver}" "${file_to_put}" "${active_bucket}/${place_to_put}" "no" "${count}"
+                "${execution_driver}" "${file_to_put}" "${active_bucket}/${place_to_put}" "no" "${count}" &
+                pids="${pids} $!"
                 count="$(/usr/bin/expr "${count}" + 1)"
         done
+        for pid in ${pids}
+        do
+                if ! wait "${pid}"
+                then
+                        failed="1"
+                fi
+        done
+        if [ "${failed}" = "1" ]
+        then
+                log_error "One or more distributed upload workers failed for ${active_bucket}/${place_to_put}"
+                exit 1
+        fi
+        if [ "${delete}" = "yes" ] && [ -f "${file_to_put}" ]
+        then
+                /bin/rm -f "${file_to_put}"
+        fi
 else
         log_error "Invalid routine mode '${mode}'. Must be 'local' or 'distributed'."
         exit 1
 fi
 
 exit 0
+
 
