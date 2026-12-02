@@ -172,46 +172,12 @@ then
                 elif [ "${op_type}" = "ADD" ]
                 then
                         /usr/bin/tar -xzf "${local_pkg}" -C / --no-same-owner --owner=www-data --group=www-data
-                        /usr/bin/tar -tzf "${local_pkg}" | while IFS= read -r rel_entry
-                        do
-                                rel_clean="${rel_entry#./}"
-                                rel_clean="${rel_clean#/}"
-                                rel_clean="${rel_clean%/}"
-                                [ -z "${rel_clean}" ] && continue
-                                abs_entry="/${rel_clean}"
-                                [ "${abs_entry}" = "${target_directory}" ] || [ "${abs_entry}" = "${target_directory}1" ] && continue
-
-                                if [ -L "${abs_entry}" ]
-                                then
-                                        /bin/chown -h www-data:www-data "${abs_entry}"
-                                elif [ -d "${abs_entry}" ]
-                                then
-                                        /bin/chown www-data:www-data "${abs_entry}"
-                                        /bin/chmod 755 "${abs_entry}"
-                                elif [ -f "${abs_entry}" ]
-                                then
-                                        /bin/chown www-data:www-data "${abs_entry}"
-                                        /bin/chmod 644 "${abs_entry}"
-                                fi
-
-                                parent_dir="$(/usr/bin/dirname "${abs_entry}")"
-                                while [ -n "${parent_dir}" ] && [ "${parent_dir}" != "/" ] && [ "${parent_dir}" != "${target_directory}" ] && [ "${parent_dir}" != "${target_directory}1" ]
-                                do
-                                        case "${parent_dir}" in
-                                                "${target_directory}"/*|"${target_directory}1"/*)
-                                                        if [ -d "${parent_dir}" ]
-                                                        then
-                                                                /bin/chown www-data:www-data "${parent_dir}"
-                                                                /bin/chmod 755 "${parent_dir}"
-                                                        fi
-                                                        ;;
-                                                *) break ;;
-                                        esac
-                                        parent_dir="$(/usr/bin/dirname "${parent_dir}")"
-                                done
-                        done
+                        /bin/chown -R -h www-data:www-data "${target_directory}" "${target_directory}1" 2>/dev/null || true
+                        /usr/bin/find "${target_directory}" "${target_directory}1" -mindepth 1 -type d -exec /bin/chmod 755 {} + 2>/dev/null || true
+                        /usr/bin/find "${target_directory}" "${target_directory}1" -mindepth 1 -type f ! -name "*.sh" -exec /bin/chmod 644 {} + 2>/dev/null || true
                 fi
                 /bin/rm -f "${local_pkg}"
+
         done < "${rows_file}"
 
         /bin/echo "${max_id}" > "${last_id_file}"
