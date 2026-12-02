@@ -1,4 +1,0 @@
-1. The orginal heavyweight technique using rsync tidied up a bit
-2. using rclone method that AI suggested
-3. Syncing a s3 archive delta to the database and listening for new s3 delta archives being generated and applying them to each machine but need to
-find a way of stopping infinite bounce back which can be "only untar if different".
