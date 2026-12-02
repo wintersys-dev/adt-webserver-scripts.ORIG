@@ -1,12 +1,16 @@
 #!/bin/sh
-######################################################################################
-# Author : Peter Winter
-# Date   : 11/08/2021
-# Description: This script will enforce filesystem permissions and can be modified according
-# to how you want your server secured
-#######################################################################################
+#: Name:        EnforcePermissions.sh
+#: Purpose:     Enforces hardened ownership and permissions across the toolkit home
+#:              directory and application webroot based on mutability state.
+#: Author:      Peter Winter
+#: Date:        02/12/2026
+#: Version:     1.0
+#:
+#: Usage:       EnforcePermissions.sh [core-only|webroot-only]
+#:              EnforcePermissions.sh [-h|--help]
+###################################################################################
 # License Agreement:
-# This file is part of The Agile Deployment Toolkit.
+# This file is part of The Wintersys Agile Deployment Toolkit.
 # The Agile Deployment Toolkit is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
@@ -17,10 +21,24 @@
 # GNU General Public License for more details.
 # You should have received a copy of the GNU General Public License
 # along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
-########################################################################################
+####################################################################################
 set -x
 
+if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
+then
+        /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
+        exit 0
+fi
+
+if [ ! -r /home/homedir.dat ]
+then
+        /bin/echo "Error: /home/homedir.dat missing" >&2
+        exit 1
+fi
+
 HOME="$(/bin/cat /home/homedir.dat)"
+export HOME
+
 SERVER_USER="$(/bin/ls -d /home/X*X | /usr/bin/awk -F'/' '{print $NF}')"
 APPLICATION="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'APPLICATION')"
 mode="${1}"
@@ -109,3 +127,6 @@ then
                 /bin/chown www-data:www-data "${HOME}/runtime/DBaaS_CERT"
         fi
 fi
+
+exit 0
+
