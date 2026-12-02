@@ -90,7 +90,10 @@ then
         hk_lock="fs-idx-housekeep-${bucket_type}"
         if "${lock_script}" acquire "${hk_lock}" 120
         then
-                cutoff="$(( $(/usr/bin/date +%s) - 604800 ))"
+                #Apply  2 months worth of deltas. That means a machine can be offline for up to 2 months and still be brought  up to date
+                #when it boots this corolates with our longest allowable backup perodicity of 2 months. Ideally you should backup more
+                #regularly than every 2 months preferably once an hour
+                cutoff="$(( $(/usr/bin/date +%s) - 5184000 ))"
                 old_keys="$(run_sql "SELECT s3_key FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff};" || true)"
                 for s3_k in ${old_keys}
                 do
