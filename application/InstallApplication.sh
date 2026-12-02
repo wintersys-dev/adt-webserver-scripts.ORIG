@@ -99,6 +99,17 @@ then
         /bin/mv ${HOME}/application_sourcecode/* /var/www/html
         /bin/mv ${HOME}/application_sourcecode/.* /var/www/html
         /bin/rm -rf ${HOME}/application_sourcecode
+
+        if [ -f /var/www/html/.adt_last_applied_id ]
+        then
+                /bin/mkdir -p "${HOME}/runtime/filesystem_sync/webroot-sync"
+                /bin/mv /var/www/html/.adt_last_applied_id "${HOME}/runtime/filesystem_sync/webroot-sync/.last_applied_id"
+                if ( [ -d /var/www/html1 ] )
+                then
+                        /bin/rm -rf /var/www/html1
+                fi
+        fi
+
 fi
 
 if ( [ "`${HOME}/application/monitoring/CheckIfApplicationIsInstalled.sh | /bin/grep 'APPLICATION_INSTALLED:1'`" != "" ] )
