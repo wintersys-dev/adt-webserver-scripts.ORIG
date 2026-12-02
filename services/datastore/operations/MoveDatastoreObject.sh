@@ -2,33 +2,11 @@
 #: Name:        MoveDatastoreObject.sh
 #: Purpose:     Context-aware S3 datastore native object relocation and renaming utility.
 #: Author:      Peter Winter
-#: Date:        25/11/2026
+#: Date:        02/12/2026
 #: Version:     1.0
 #:
 #: Usage:       MoveDatastoreObject.sh <bucket_type> <original_object> <new_object> <mode> [additional_specifier]
 #:              MoveDatastoreObject.sh [-h|--help]
-#:
-#: Parameters:
-#:   $1         [Required] Target bucket classification type (e.g., ssl, config, asset, backup-web, backup-db, ad-hoc)
-#:   $2         [Required] Source object path or filename inside the target bucket
-#:   $3         [Required] Destination object path or new filename inside the target bucket
-#:   $4         [Required] Execution topology mode ("local" or "distributed")
-#:   $5         [Optional] Contextual tracking suffix or explicit bucket name for "ad-hoc" mode
-#:
-#: Environment:
-#:   HOME       Resolved automatically from /home/homedir.dat
-#:
-#: Dependencies:
-#:   - /home/homedir.dat
-#:   - ${HOME}/services/datastore/operations/ResolveBucketName.sh
-#:   - ${HOME}/utilities/config/ExtractBuildStyleValues.sh
-#:   - ${HOME}/utilities/config/ExtractConfigValue.sh
-#:   - ${HOME}/services/datastore/operations/<DATASTORETOOL>/PerformMoveDatastoreObject.sh
-#:   - External binaries: cat, echo, grep, cut, date, dirname, mkdir, awk, tr, wc
-#:
-#: Exit Codes:
-#:   0          Datastore object relocated/renamed cleanly across local or distributed endpoints
-#:   1          Missing /home/homedir.dat, missing arguments, invalid mode, or missing/failed driver scripts
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -44,18 +22,15 @@
 # along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
 ####################################################################################
 
-# Exit immediately if any command exits with a non-zero status
 #set -x
 set -e
 
-# Render self-extracting help documentation when -h or --help is supplied
 if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
 then
         /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
         exit 0
 fi
 
-# Resolve the server toolkit root directory from /home/homedir.dat
 if [ -r /home/homedir.dat ]
 then
         HOME="$(/bin/cat /home/homedir.dat)"
@@ -75,8 +50,6 @@ log_error()
 {
         error_msg="[$(/bin/date '+%Y-%m-%d %H:%M:%S')] ERROR: ${1}"
         /bin/echo "${error_msg}" >&2
-        
-        # Safe append to log file if write access is permitted
         if [ -w "${LOG_FILE}" ] || [ -w "$(/usr/bin/dirname "${LOG_FILE}")" ]
         then
                 /bin/echo "${error_msg}" >> "${LOG_FILE}"
@@ -99,7 +72,7 @@ additional_specifier="${5}"
 resolver_script="${HOME}/services/datastore/operations/ResolveBucketName.sh"
 if [ ! -f "${resolver_script}" ] || [ ! -x "${resolver_script}" ]
 then
-        status "Error: Bucket resolver script missing or not executable at ${resolver_script}"
+        /bin/echo "Error: Bucket resolver script missing or not executable at ${resolver_script}" >&2
         exit 1
 fi
 
@@ -108,7 +81,6 @@ active_bucket="$("${resolver_script}" "${bucket_type}" "${additional_specifier}"
 DATASTORE_TOOL="$("${HOME}/utilities/config/ExtractBuildStyleValues.sh" "DATASTORETOOL" | /usr/bin/awk -F':' '{print $2}')"
 S3_ACCESS_KEY="$("${HOME}/utilities/config/ExtractConfigValue.sh" 'S3ACCESSKEY')"
 
-# Safely compute token counts
 no_tokens="$(/bin/echo "${S3_ACCESS_KEY}" | /usr/bin/fgrep -o '|' | /usr/bin/wc -l)"
 no_tokens="$(/usr/bin/expr "${no_tokens}" + 1)"
 
@@ -120,12 +92,30 @@ then
         "${execution_driver}" "${active_bucket}/${original_object}" "${active_bucket}/${new_object}" "${count}"
 elif [ "${mode}" = "distributed" ]
 then
+        pids=""
+        failed="0"
         while [ "${count}" -le "${no_tokens}" ]
         do
-                "${execution_driver}" "${active_bucket}/${original_object}" "${active_bucket}/${new_object}" "${count}"
+                "${execution_driver}" "${active_bucket}/${original_object}" "${active_bucket}/${new_object}" "${count}" &
+                pids="${pids} $!"
                 count="$(/usr/bin/expr "${count}" + 1)"
         done
+        for pid in ${pids}
+        do
+                if ! wait "${pid}"
+                then
+                        failed="1"
+                fi
+        done
+        if [ "${failed}" = "1" ]
+        then
+                log_error "One or more distributed move workers failed for ${active_bucket}/${original_object}"
+                exit 1
+        fi
 else
         log_error "Invalid routine mode '${mode}'. Must be 'local' or 'distributed'."
         exit 1
 fi
+
+exit 0
+
