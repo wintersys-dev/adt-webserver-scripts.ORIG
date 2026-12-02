@@ -92,7 +92,7 @@ then
         if ( [ "`${HOME}/services/datastore/config/wrapper/ListFromDatastore.sh "config" "INSTALLED_SUCCESSFULLY"`" = "INSTALLED_SUCCESSFULLY" ] )
         then
                 private_ip="`${HOME}/utilities/processing/GetIP.sh`"
-                ${HOME}/services/datastore/config/wrapper/PutToDatastore.sh "config" "${private_ip}" "beenonline" "no"
+                ${HOME}/services/datastore/config/wrapper/PutToDatastore.sh "config" "${private_ip}" "beenonline" "local" "no"
                 if ( [ "`${HOME}/services/datastore/config/wrapper/ListFromDatastore.sh "config" "beenonline/*" | /bin/grep ${private_ip}`" != "" ] )
                 then
                         /bin/touch ${HOME}/runtime/BEEN_ONLINE
