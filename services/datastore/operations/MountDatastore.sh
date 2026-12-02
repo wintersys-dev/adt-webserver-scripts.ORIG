@@ -77,7 +77,11 @@ fi
 active_bucket="$("${resolver_script}" "${bucket_type}" "${additional_specifier}")"
 
 # Fast-path cache: skip network round-trips if this bucket+mode was already mounted on this node
-mount_marker="${HOME}/runtime/logs/datastore/.mounted_${active_bucket}_${mode}"
+mount_cache_dir="${HOME}/runtime/datastore_cache"
+
+[ ! -d "${mount_cache_dir}" ] && /bin/mkdir -p "${mount_cache_dir}"
+mount_marker="${mount_cache_dir}/.mounted_${active_bucket}_${mode}"
+
 if [ -f "${mount_marker}" ]
 then
         exit 0
