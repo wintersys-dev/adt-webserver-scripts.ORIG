@@ -9,6 +9,12 @@
 #:
 #: Usage:       SyncFilesystemDeltas.sh <db|s3> <sync|housekeep|reset> "<webroot_dir>" [bucket_type]
 #:              SyncFilesystemDeltas.sh [-h|--help]
+#:              Examples:
+#:              SyncFilesystemDeltas.sh db sync "/var/www/html" "webroot-sync"
+#:              SyncFilesystemDeltas.sh s3 sync "/etc/wireguard" "wireguard-auth"
+#:              SyncFilesystemDeltas.sh s3 housekeep "/var/www/html" "fleet-updates"
+#:              SyncFilesystemDeltas.sh db reset "/var/www/html" "webroot-sync"
+#:
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -33,9 +39,6 @@ fi
 if [ -r /home/homedir.dat ]
 then
         HOME="$(/bin/cat /home/homedir.dat)"
-elif [ -r /home/buildhome.dat ]
-then
-        HOME="$(/bin/cat /home/buildhome.dat)"
 else
         /bin/echo "Error: Neither /home/homedir.dat nor /home/buildhome.dat found" >&2
         exit 1
