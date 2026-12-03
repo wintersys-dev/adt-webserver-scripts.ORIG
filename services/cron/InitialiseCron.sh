@@ -218,8 +218,8 @@ case "${node_hostname}" in
 
                 if [ "$("${config_checker}" "SYNCWEBROOTS:1")" = "1" ]
                 then
-                        /bin/echo "@reboot ${HOME}/services/datastore/operations/SyncFileSystemDeltasViaDatastore.sh sync '/var/www/html' 'webroot-sync' ${logging}" >> "${tmp_cron}"
-                        /bin/echo "*/1 * * * * end=\$(( \$(/usr/bin/date +\\%s) + 55 )); while [ \"\$(/usr/bin/date +\\%s)\" -lt \"\${end}\" ]; do ${HOME}/services/datastore/operations/SyncFileSystemDeltasViaDatastore.sh sync '/var/www/html' 'webroot-sync' ${logging}; /bin/sleep 5; done; ${HOME}/services/datastore/operations/SyncFileSystemDeltasViaDatastore.sh housekeep '/var/www/html' 'webroot-sync' >/dev/null 2>&1" >> "${tmp_cron}"
+                        /bin/echo "@reboot ${HOME}/services/datastore/filesystem-deltas/SyncFilesystemDeltasViaDB.sh sync '/var/www/html' 'webroot-sync' ${logging}" >> "${tmp_cron}"
+                        /bin/echo "*/1 * * * * end=\$(( \$(/usr/bin/date +\\%s) + 55 )); while [ \"\$(/usr/bin/date +\\%s)\" -lt \"\${end}\" ]; do ${HOME}/services/datastore/filesystem-deltas/SyncFilesystemDeltasViaDB.sh sync '/var/www/html' 'webroot-sync' ${logging}; /bin/sleep 5; done; ${HOME}/services/datastore/filesystem-deltas/SyncFilesystemDeltasViaDB.sh housekeep '/var/www/html' 'webroot-sync' >/dev/null 2>&1" >> "${tmp_cron}"
                 fi
 
                 # Scheduled webroot backup jobs
