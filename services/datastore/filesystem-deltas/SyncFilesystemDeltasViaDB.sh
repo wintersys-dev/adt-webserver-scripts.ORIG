@@ -12,6 +12,7 @@
 #: Usage:       SyncFilesystemDeltasViaDB.sh <sync|housekeep|reset> "<webroot_dir>" [bucket_type]
 #:              SyncFilesystemDeltasViaDB.sh [-h|--help]
 
+
 if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
 then
         /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
