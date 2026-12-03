@@ -5,7 +5,7 @@
 #: Author:      Peter Winter
 #: Date:        03/12/2026
 #: Version:     1.0
-#: Usage:       SyncFilesystemDeltasViaS3.sh <sync|housekeep|reset> "<webroot_dir>" [bucket_type]
+#: Usage:       SyncFilesystemDeltasViaS3.sh <sync|housekeep|reset> "<webroot_dir>" [bucket_type] [retention_days]
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -30,9 +30,6 @@ fi
 if [ -r /home/homedir.dat ]
 then
         HOME="$(/bin/cat /home/homedir.dat)"
-elif [ -r /home/buildhome.dat ]
-then
-        HOME="$(/bin/cat /home/buildhome.dat)"
 else
         /bin/echo "Error: Neither /home/homedir.dat nor /home/buildhome.dat found" >&2
         exit 1
@@ -41,7 +38,9 @@ fi
 operation_mode="${1}"
 webroot_dir="${2%/}"
 bucket_type="${3:-webroot-sync}"
-[ -z "${operation_mode}" ] || [ -z "${webroot_dir}" ] && { /bin/echo "Usage: \"${0}\" <sync|housekeep|reset> \"<webroot_dir>\" [bucket_type]" >&2; exit 1; }
+retention_days="${4:-60}"
+case "${retention_days}" in ''|*[!0-9]*|0) retention_days="60" ;; esac
+[ -z "${operation_mode}" ] || [ -z "${webroot_dir}" ] && { /bin/echo "Usage: $0 <sync|housekeep|reset> <webroot_dir> [bucket_type] [retention_days]" >&2; exit 1; }
 
 shadow_webroot_dir="${webroot_dir}1"
 local_hostname="$(/bin/hostname)"
@@ -112,7 +111,7 @@ if [ "${operation_mode}" = "housekeep" ]
 then
         acquire_dist_lock "fs-s3-housekeep-${bucket_type}" 120 || exit 0
         mount_bucket || exit 1
-        cutoff_epoch="$(( $(/usr/bin/date +%s) - 5184000 ))"
+        cutoff_epoch="$(( $(/usr/bin/date +%s) - (retention_days * 86400) ))"
         hk_manifest="${incoming_staging_dir}/index.manifest"
         hk_trimmed="${incoming_staging_dir}/index.manifest.trimmed"
         fetch_manifest "${hk_manifest}"
