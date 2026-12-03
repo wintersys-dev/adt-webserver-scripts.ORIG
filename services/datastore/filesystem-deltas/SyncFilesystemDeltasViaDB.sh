@@ -5,7 +5,7 @@
 #: Author:      Peter Winter
 #: Date:        03/12/2026
 #: Version:     1.0
-#: Usage:       SyncFilesystemDeltasViaDB.sh <sync|housekeep|reset> "<webroot_dir>" [bucket_type]
+#: Usage:       SyncFilesystemDeltasViaDB.sh <sync|housekeep|reset> "<webroot_dir>" [bucket_type] [retention_days]
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
@@ -38,7 +38,9 @@ fi
 operation_mode="${1}"
 webroot_dir="${2%/}"
 bucket_type="${3:-webroot-sync}"
-[ -z "${operation_mode}" ] || [ -z "${webroot_dir}" ] && { /bin/echo "Usage: $0 <sync|housekeep|reset> <webroot_dir> [bucket_type]" >&2; exit 1; }
+retention_days="${4:-60}"
+case "${retention_days}" in ''|*[!0-9]*|0) retention_days="60" ;; esac
+[ -z "${operation_mode}" ] || [ -z "${webroot_dir}" ] && { /bin/echo "Usage: $0 <sync|housekeep|reset> <webroot_dir> [bucket_type] [retention_days]" >&2; exit 1; }
 
 shadow_webroot_dir="${webroot_dir}1"
 local_hostname="$(/bin/hostname)"
@@ -93,7 +95,7 @@ fi
 if [ "${operation_mode}" = "housekeep" ]
 then
         "${task_lock_script}" acquire "fs-idx-housekeep-${bucket_type}" 120 || exit 0
-        cutoff_epoch="$(( $(/usr/bin/date +%s) - 5184000 ))"
+        cutoff_epoch="$(( $(/usr/bin/date +%s) - (retention_days * 86400) ))"
         for expired_key in $(execute_ops_sql "SELECT s3_key FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff_epoch};" || true)
         do
                 [ -n "${expired_key}" ] && "${datastore_ops_dir}/DeleteFromDatastore.sh" "${bucket_type}" "${expired_key}" "distributed" "${webroot_dir}" || true
