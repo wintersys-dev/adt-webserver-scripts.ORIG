@@ -194,6 +194,15 @@ last_applied_delta_id="0"
 [ -f "${last_applied_id_file}" ] && last_applied_delta_id="$(/bin/cat "${last_applied_id_file}" 2>/dev/null || /bin/echo "0")"
 case "${last_applied_delta_id}" in ''|*[!0-9]*) last_applied_delta_id="0" ;; esac
 
+
+max_db_id="$(execute_ops_sql "SELECT COALESCE(MAX(id), 0) FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}';" 2>/dev/null | /usr/bin/tr -d '[:space:]')"
+case "${max_db_id}" in ''|*[!0-9]*) max_db_id="${last_applied_delta_id}" ;; esac
+if [ "${max_db_id}" -lt "${last_applied_delta_id}" ]
+then
+        last_applied_delta_id="0"
+        /bin/echo "0" > "${last_applied_id_file}"
+fi
+
 pending_deltas_file="${sync_runtime_dir}/.pending_rows.$$"
 pend_sql="SELECT id, source_node, op_type, s3_key, COALESCE(sha256, '') FROM adt_ops.adt_filesystem_delta_index"
 pend_sql="${pend_sql} WHERE bucket_type='${bucket_type}' AND id > ${last_applied_delta_id} ORDER BY id ASC;"
