@@ -1,5 +1,5 @@
 #!/bin/sh
-#: Name:        SyncFileSystemDeltasViaDatastore.sh
+#: Name:        SyncFilesystemDeltasViaDB.sh
 #: Purpose:     Captures local webroot deltas via rsync, uploads archives to S3,
 #:              indexes them atomically in adt_ops by hostname, and replays peer deltas.
 #: Consistency: Eventual convergence via strict DB index ordering (last-published-wins
@@ -8,8 +8,8 @@
 #: Date:        02/12/2026
 #: Version:     1.0
 #:
-#: Usage:       SyncFileSystemDeltasViaDatastore.sh <sync|housekeep> "<webroot_dir>" [bucket_type]
-#:              SyncFileSystemDeltasViaDatastore.sh [-h|--help]
+#: Usage:       SyncFilesystemDeltasViaDB.sh <sync|housekeep> "<webroot_dir>" [bucket_type]
+#:              SyncFilesystemDeltasViaDB.sh [-h|--help]
 ###################################################################################
 # License Agreement:
 # This file is part of The Wintersys Agile Deployment Toolkit.
