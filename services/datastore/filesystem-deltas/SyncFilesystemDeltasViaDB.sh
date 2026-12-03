@@ -4,7 +4,7 @@
 #:              indexes them in adt_ops with SHA-256 verification, and replays peer deltas.
 #: Author:      Peter Winter
 #: Date:        03/12/2026
-#: Version:     1.2
+#: Version:     1.0
 #: Usage:       SyncFilesystemDeltasViaDB.sh <sync|housekeep|reset> "<webroot_dir>" [bucket_type]
 ###################################################################################
 # License Agreement:
