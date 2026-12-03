@@ -131,6 +131,24 @@ then
 
 fi
 
+if [ -f ${paused_ready_flag} ] 
+then
+        sync_state_dir="${HOME}/runtime/filesystem_sync/${bucket_type}"
+        /bin/mkdir -p "${sync_state_dir}"
+        if [ -d /var/www/html1 ]
+        then
+                /bin/rm -rf "/var/www/html1"
+        fi
+
+        if [ -f "/var/www/html/.adt_last_applied_id" ]
+        then
+                /bin/mv -f "/var/www/html/.adt_last_applied_id" "${sync_state_dir}/.last_applied_id"
+        else
+                /bin/echo "0" > "/var/www/html/.last_applied_id"
+        fi
+fi
+
+
 if [ -f "${paused_ready_flag}" ]
 then
         /bin/mv -f "${paused_ready_flag}" "${ready_flag}"
