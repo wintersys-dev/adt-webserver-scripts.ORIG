@@ -1,12 +1,17 @@
 #!/bin/sh
-###########################################################################################################
-# Description: This script will  install an application sourcecode based on application style, virgin, baseline
-# or temporal
-# Author: Peter Winter
-# Date: 05/02/2017
-###########################################################################################################
+#: Name:        InstallApplication.sh
+#: Purpose:     Installs or restores application source code into /var/www/html
+#:              from virgin, baseline git repository, or S3 temporal backup archives,
+#:              safely pausing delta sync and realigning the sync cursor on restore.
+#: Author:      Peter Winter
+#: Date:        03/12/2026
+#: Version:     1.1
+#:
+#: Usage:       InstallApplication.sh [archive_id]
+#:              InstallApplication.sh [-h|--help]
+###################################################################################
 # License Agreement:
-# This file is part of The Agile Deployment Toolkit.
+# This file is part of The Wintersys Agile Deployment Toolkit.
 # The Agile Deployment Toolkit is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
@@ -16,10 +21,23 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 # You should have received a copy of the GNU General Public License
-# along with The Agile Deployment Toolkit.  If not, see <http://www.gnu.org/licenses/>.
-#######################################################################################################
-#######################################################################################################
+# along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
+####################################################################################
 #set -x
+
+if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
+then
+        /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
+        exit 0
+fi
+
+if [ ! -r /home/homedir.dat ]
+then
+        /bin/echo "Error: /home/homedir.dat missing" >&2
+        exit 1
+fi
+
+HOME="`/bin/cat /home/homedir.dat`"
 
 if ( [ ! -d ${HOME}/logs/application_installation ] )
 then
@@ -43,7 +61,6 @@ then
         archive_id="`/bin/echo .${archive_id} | /bin/sed -e 's/_/-/g' -e 's/ARCHIVE-/ARCHIVE\./g'`"
 fi
 
-HOME="`/bin/cat /home/homedir.dat`"
 WEBSITE_URL="`${HOME}/utilities/config/ExtractConfigValue.sh 'WEBSITEURL'`"
 BUILD_ARCHIVE_CHOICE="`${HOME}/utilities/config/ExtractConfigValue.sh 'BUILDARCHIVECHOICE'`"
 BUILDOS="`${HOME}/utilities/config/ExtractConfigValue.sh 'BUILDOS'`"
@@ -56,31 +73,13 @@ APPLICATION_REPOSITORY_USERNAME="`${HOME}/utilities/config/ExtractConfigValue.sh
 APPLICATION_REPOSITORY_TOKEN="`${HOME}/utilities/config/ExtractConfigValue.sh 'APPLICATIONREPOSITORYTOKEN'`"
 APPLICATION_BASELINE_SOURCECODE_REPOSITORY="`${HOME}/utilities/config/ExtractConfigValues.sh 'APPLICATIONBASELINESOURCECODEREPOSITORY' 'stripped' | /bin/sed 's/ /:/g'`"
 
-if ( [ -d /var/www/html ] )
-then
-        /usr/bin/find /var/www/html -type f -name "*" -delete 2>/dev/null
-        /bin/rm -r /var/www/html/.git 2>/dev/null
-else
-        /bin/mkdir -p /var/www/html
-fi
-
-if ( [ "${archive_id}" = "" ] )
-then
-        #First make sure that the php modules required for the current application are installed to satisfy any checks that are issued during installation
-        ${HOME}/installation/InstallApplicationLanguageLibraries.sh ${BUILDOS}
-        ${HOME}/application/configuration/ConfigureApplicationLanguageSettings.sh
-        ${HOME}/utilities/processing/RunServiceCommand.sh php${PHP_VERSION}-fpm restart 2>/dev/null
-fi
-
-${HOME}/installation/InstallApplicationTooling.sh "${BUILDOS}" "pre"
-
 ready_flag="${HOME}/runtime/WEBSERVER_READY"
 paused_ready_flag="${ready_flag}.$$"
 
-# Pause syncing if this node was already live and the application is being reinstalled for some reason
+# Pause syncing BEFORE touching /var/www/html if this node is already live
 if [ -f "${ready_flag}" ]
 then
-        /bin/mv "${ready_flag}" "${paused_ready_flag}"
+        /bin/mv -f "${ready_flag}" "${paused_ready_flag}"
 fi
 
 # Guarantee WEBSERVER_READY.$$ is restored on ANY exit (success, error, or signal)
@@ -93,6 +92,23 @@ restore_webserver_ready() {
 
 trap 'restore_webserver_ready' EXIT INT TERM HUP
 
+if ( [ -d /var/www/html ] )
+then
+        /usr/bin/find /var/www/html -mindepth 1 -delete 2>/dev/null
+else
+        /bin/mkdir -p /var/www/html
+fi
+
+if ( [ "${archive_id}" = "" ] )
+then
+        # First make sure that the php modules required for the current application are installed to satisfy any checks that are issued during installation
+        ${HOME}/installation/InstallApplicationLanguageLibraries.sh ${BUILDOS}
+        ${HOME}/application/configuration/ConfigureApplicationLanguageSettings.sh
+        ${HOME}/utilities/processing/RunServiceCommand.sh php${PHP_VERSION}-fpm restart 2>/dev/null
+fi
+
+${HOME}/installation/InstallApplicationTooling.sh "${BUILDOS}" "pre"
+
 cd /var/www/html
 
 if ( [ "`${HOME}/utilities/config/CheckConfigValue.sh BUILDARCHIVECHOICE:virgin`" = "1" ] && [ "${BUILD_ARCHIVE_CHOICE}" = "virgin" ] && [ "${APPLICATION}" != "none" ] )
@@ -101,57 +117,27 @@ then
 elif ( [ "`${HOME}/utilities/config/CheckConfigValue.sh BUILDARCHIVECHOICE:baseline`" = "1" ] && [ "${BUILD_ARCHIVE_CHOICE}" = "baseline" ] )
 then
         export REPOSITORY_TOKEN="${APPLICATION_REPOSITORY_TOKEN}"
-        ${HOME}/services/git/CloneRepository.sh "${APPLICATION_BASELINE_SOURCECODE_REPOSITORY}" "main" "/var/www/html" 
+        ${HOME}/services/git/CloneRepository.sh "${APPLICATION_BASELINE_SOURCECODE_REPOSITORY}" "main" "/var/www/html"
         unset REPOSITORY_TOKEN
         ${HOME}/application/branding/ApplyApplicationBranding.sh
 elif ( [ "`/bin/echo 'hourly daily weekly monthly bimonthly' | /bin/grep ${BUILD_ARCHIVE_CHOICE}`" != "" ] )
 then
         cd ${HOME}
         ${HOME}/services/datastore/operations/GetFromDatastore.sh "backup-webroot" "applicationsourcecode.tar.gz${archive_id}" "." "${BUILD_ARCHIVE_CHOICE}"
-        if ( [ ! -d ${HOME}/application_sourcecode ] )
-        then
-                /bin/mkdir ${HOME}/application_sourcecode
-        fi
-        /bin/tar xvfz ${HOME}/applicationsourcecode.tar.gz${archive_id} -C ${HOME}/application_sourcecode
-        /bin/rm ${HOME}/applicationsourcecode.tar.gz${archive_id}
-        /bin/rm -r /var/www/html/* 2>/dev/null
-        /bin/mv ${HOME}/application_sourcecode/* /var/www/html
-        /bin/mv ${HOME}/application_sourcecode/.* /var/www/html
-        /bin/rm -rf ${HOME}/application_sourcecode
-
-        if [ -f /var/www/html/.adt_last_applied_id ]
-        then
-                /bin/mkdir -p "${HOME}/runtime/filesystem_sync/webroot-sync"
-                /bin/mv /var/www/html/.adt_last_applied_id "${HOME}/runtime/filesystem_sync/webroot-sync/.last_applied_id"
-                if ( [ -d /var/www/html1 ] )
-                then
-                        /bin/rm -rf /var/www/html1
-                fi
-        fi
-
+        /bin/tar xzf "${HOME}/applicationsourcecode.tar.gz${archive_id}" -C /var/www/html
+        /bin/rm -f "${HOME}/applicationsourcecode.tar.gz${archive_id}"
 fi
 
-if [ -f ${paused_ready_flag} ] 
+# Reset shadow directory and align sync cursor with restored webroot
+sync_state_dir="${HOME}/runtime/filesystem_sync/webroot-sync"
+/bin/mkdir -p "${sync_state_dir}"
+/bin/rm -rf /var/www/html1
+
+if [ -f /var/www/html/.adt_last_applied_id ]
 then
-        sync_state_dir="${HOME}/runtime/filesystem_sync/${bucket_type}"
-        /bin/mkdir -p "${sync_state_dir}"
-        if [ -d /var/www/html1 ]
-        then
-                /bin/rm -rf "/var/www/html1"
-        fi
-
-        if [ -f "/var/www/html/.adt_last_applied_id" ]
-        then
-                /bin/mv -f "/var/www/html/.adt_last_applied_id" "${sync_state_dir}/.last_applied_id"
-        else
-                /bin/echo "0" > "/var/www/html/.last_applied_id"
-        fi
-fi
-
-
-if [ -f "${paused_ready_flag}" ]
-then
-        /bin/mv -f "${paused_ready_flag}" "${ready_flag}"
+        /bin/mv -f /var/www/html/.adt_last_applied_id "${sync_state_dir}/.last_applied_id"
+else
+        /bin/echo "0" > "${sync_state_dir}/.last_applied_id"
 fi
 
 if ( [ "`${HOME}/application/monitoring/CheckIfApplicationIsInstalled.sh | /bin/grep 'APPLICATION_INSTALLED:1'`" != "" ] )
@@ -163,3 +149,7 @@ ${HOME}/installation/InstallApplicationTooling.sh "${BUILDOS}" "post"
 /bin/touch ${HOME}/runtime/IMMUTABLE-WEBROOT-OFF
 /bin/touch ${HOME}/runtime/MUTABLE-WEBROOT-ON
 /bin/rm -rf /var/www/html/.git
+
+# Re-enable syncing if this was a reinstall on a live node
+restore_webserver_ready
+
