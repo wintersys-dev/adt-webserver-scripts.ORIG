@@ -30,14 +30,10 @@ fi
 if [ -r /home/homedir.dat ]
 then
         HOME="$(/bin/cat /home/homedir.dat)"
-elif [ -r /home/buildhome.dat ]
-then
-        HOME="$(/bin/cat /home/buildhome.dat)"
 else
         /bin/echo "Error: Neither /home/homedir.dat nor /home/buildhome.dat found" >&2
         exit 1
 fi
-export HOME
 
 operation_mode="${1}"
 webroot_dir="${2%/}"
