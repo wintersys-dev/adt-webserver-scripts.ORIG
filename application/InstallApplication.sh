@@ -74,6 +74,11 @@ fi
 
 ${HOME}/installation/InstallApplicationTooling.sh "${BUILDOS}" "pre"
 
+if [ -f ${HOME}/runtime/WEBSERVER_READY ]
+then
+        /bin/mv ${HOME}/runtime/WEBSERVER_READY ${HOME}/runtime/WEBSERVER_READY.$$
+fi
+
 cd /var/www/html
 
 if ( [ "`${HOME}/utilities/config/CheckConfigValue.sh BUILDARCHIVECHOICE:virgin`" = "1" ] && [ "${BUILD_ARCHIVE_CHOICE}" = "virgin" ] && [ "${APPLICATION}" != "none" ] )
@@ -110,6 +115,11 @@ then
                 fi
         fi
 
+fi
+
+if [ -f ${HOME}/runtime/WEBSERVER_READY.$$ ]
+then
+        /bin/mv ${HOME}/runtime/WEBSERVER_READY.$$ ${HOME}/runtime/WEBSERVER_READY
 fi
 
 if ( [ "`${HOME}/application/monitoring/CheckIfApplicationIsInstalled.sh | /bin/grep 'APPLICATION_INSTALLED:1'`" != "" ] )
