@@ -63,7 +63,7 @@ case "${backend}" in
                 ;;
         *)
                 /bin/echo "Error: Invalid backend '${backend}' (expected: db or s3)" >&2
-                /bin/echo "Usage: $0 <db|s3> <sync|housekeep|reset> \"<webroot_dir>\" [bucket_type]" >&2
+                /bin/echo 'Usage: '$0' <db|s3> <sync|housekeep|reset> "<webroot_dir>" [bucket_type]' >&2
                 exit 1
                 ;;
 esac
