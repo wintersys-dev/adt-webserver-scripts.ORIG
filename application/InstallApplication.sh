@@ -19,7 +19,7 @@
 # along with The Agile Deployment Toolkit.  If not, see <http://www.gnu.org/licenses/>.
 #######################################################################################################
 #######################################################################################################
-set -x
+#set -x
 
 if ( [ ! -d ${HOME}/logs/application_installation ] )
 then
@@ -74,10 +74,24 @@ fi
 
 ${HOME}/installation/InstallApplicationTooling.sh "${BUILDOS}" "pre"
 
-if [ -f ${HOME}/runtime/WEBSERVER_READY ]
+ready_flag="${HOME}/runtime/WEBSERVER_READY"
+paused_ready_flag="${ready_flag}.$$"
+
+# Pause syncing if this node was already live and the application is being reinstalled for some reason
+if [ -f "${ready_flag}" ]
 then
-        /bin/mv ${HOME}/runtime/WEBSERVER_READY ${HOME}/runtime/WEBSERVER_READY.$$
+        /bin/mv "${ready_flag}" "${paused_ready_flag}"
 fi
+
+# Guarantee WEBSERVER_READY.$$ is restored on ANY exit (success, error, or signal)
+restore_webserver_ready() {
+        if [ -f "${paused_ready_flag}" ]
+        then
+                /bin/mv -f "${paused_ready_flag}" "${ready_flag}"
+        fi
+}
+
+trap 'restore_webserver_ready' EXIT INT TERM HUP
 
 cd /var/www/html
 
@@ -117,9 +131,9 @@ then
 
 fi
 
-if [ -f ${HOME}/runtime/WEBSERVER_READY.$$ ]
+if [ -f "${paused_ready_flag}" ]
 then
-        /bin/mv ${HOME}/runtime/WEBSERVER_READY.$$ ${HOME}/runtime/WEBSERVER_READY
+        /bin/mv -f "${paused_ready_flag}" "${ready_flag}"
 fi
 
 if ( [ "`${HOME}/application/monitoring/CheckIfApplicationIsInstalled.sh | /bin/grep 'APPLICATION_INSTALLED:1'`" != "" ] )
