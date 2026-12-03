@@ -1,3 +1,54 @@
+#!/bin/sh
+#: Name:        SyncFilesystemDeltasViaS3.sh
+#: Purpose:     Zero-database single-publisher / multi-subscriber filesystem delta synchronizer
+#:              over S3 for Build-to-Fleet and Reverse-Proxy-to-Authenticator channels.
+#: Topology:    Strict single-publisher (push) and multi-subscriber (pull) ordered via
+#:              monotonic S3 manifest sequence files (latest.seq + manifest.<seq>.idx).
+#: Author:      Peter Winter
+#: Date:        03/12/2026
+#: Version:     1.0
+#:
+#: Usage:       SyncFilesystemDeltasViaS3.sh <push|pull|housekeep|reset> "<target_dir>" <bucket_type> [post_sync_cmd]
+#:              SyncFilesystemDeltasViaS3.sh [-h|--help]
+#:
+#: Parameters:
+#:   $1         [Required] Operation mode ("push", "pull", "housekeep", or "reset")
+#:   $2         [Required] Local filesystem directory path to synchronize
+#:   $3         [Required] Target S3 bucket classification type (e.g., wireguard-auth, fleet-updates)
+#:   $4         [Optional] Shell command executed on subscribers after new deltas are applied
+#:
+#: Environment:
+#:   TOOLKIT_ROOT Resolved automatically from /home/homedir.dat (server) or /home/buildhome.dat (build machine)
+#:
+#: Dependencies:
+#:   - /home/homedir.dat or /home/buildhome.dat
+#:   - ${TOOLKIT_ROOT}/services/datastore/operations/MountDatastore.sh
+#:   - ${TOOLKIT_ROOT}/services/datastore/operations/PutToDatastore.sh
+#:   - ${TOOLKIT_ROOT}/services/datastore/operations/GetFromDatastore.sh
+#:   - ${TOOLKIT_ROOT}/services/datastore/operations/ListFromDatastore.sh
+#:   - ${TOOLKIT_ROOT}/services/datastore/operations/DeleteFromDatastore.sh
+#:   - ${TOOLKIT_ROOT}/services/datastore/operations/DatastoreCache.sh
+#:   - External binaries: cat, echo, grep, cut, sed, awk, sort, mkdir, rm, kill, rsync, tar
+#:
+#: Exit Codes:
+#:   0          Synchronization, housekeeping, or reset completed cleanly (or no changes pending)
+#:   1          Missing toolkit root marker, missing arguments, invalid mode, or S3/archive failure
+###################################################################################
+# License Agreement:
+# This file is part of The Wintersys Agile Deployment Toolkit.
+# The Agile Deployment Toolkit is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+# The Agile Deployment Toolkit is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+# You should have received a copy of the GNU General Public License
+# along with The Agile Deployment Toolkit.  If not, see <http://gnu.org>.
+####################################################################################
+
+
 # PUSH MODE (Single designated publisher: e.g., Build Server or Reverse Proxy)
 if [ "${operation_mode}" = "push" ]
 then
