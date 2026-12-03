@@ -33,17 +33,12 @@ fi
 
 if [ -r /home/homedir.dat ]
 then
-        TOOLKIT_ROOT="$(/bin/cat /home/homedir.dat)"
-elif [ -r /home/buildhome.dat ]
-then
-        TOOLKIT_ROOT="$(/bin/cat /home/buildhome.dat)"
+        HOME="$(/bin/cat /home/homedir.dat)"
 else
         /bin/echo "Error: Neither /home/homedir.dat nor /home/buildhome.dat found" >&2
         exit 1
 fi
 
-HOME="${TOOLKIT_ROOT}"
-export HOME TOOLKIT_ROOT
 
 operation_mode="${1}"
 target_dir="${2%/}"
