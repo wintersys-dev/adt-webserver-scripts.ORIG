@@ -141,10 +141,17 @@ if [ -s "${pending_deltas_file}" ]
 then
         peer_delta_applied="0"
         tab_delimiter="$(/usr/bin/printf '\t')"
+
+        force_replay_self="0"
+        if [ -f "${sync_runtime_dir}/.reinstalled" ]
+        then
+                force_replay_self="1"
+        fi
+
         while IFS="${tab_delimiter}" read -r delta_id origin_hostname delta_op_type datastore_key expected_sha256
         do
                 [ -z "${delta_id}" ] && continue
-                if [ "${origin_hostname}" != "${local_hostname}" ]
+                if [ "${origin_hostname}" != "${local_hostname}" ] || [ "${force_replay_self}" = "1" ]
                 then
                         downloaded_package="${incoming_staging_dir}/$(/usr/bin/basename "${datastore_key}")"
                         /bin/rm -f "${downloaded_package}"
@@ -170,7 +177,7 @@ then
                                                         [ -L "${deleted_target}" ] || [ -f "${deleted_target}" ] && /bin/rm -f "${deleted_target}" "${shadow_webroot_dir}/${deleted_target#${webroot_dir}/}" ;;
                                         esac
                                 done < "${downloaded_package}"
-                        #        /usr/bin/find "${webroot_dir}" "${shadow_webroot_dir}" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+                                #        /usr/bin/find "${webroot_dir}" "${shadow_webroot_dir}" -mindepth 1 -type d -empty -delete 2>/dev/null || true
                         elif [ "${delta_op_type}" = "ADD" ]
                         then
                                 /usr/bin/tar -xzf "${downloaded_package}" -C / --no-same-owner --owner=www-data --group=www-data || exit 1
@@ -187,6 +194,8 @@ then
                 fi
                 /bin/echo "${delta_id}" > "${last_applied_id_file}"
         done < "${pending_deltas_file}"
+
+        /bin/rm -f "${sync_runtime_dir}/.reinstalled"
 
         [ "${peer_delta_applied}" = "1" ] && [ -x "${enforce_perms_script}" ] && "${enforce_perms_script}" "webroot-only"
 fi
@@ -215,52 +224,52 @@ staged_del_log="${staged_prefix}.del.log"
         done
 
 
-/usr/bin/rsync -rli --dry-run --delete --exclude-from="${rsync_exclude_list}" "${webroot_dir}/" "${shadow_webroot_dir}/" | \
-        /usr/bin/awk '/^\*deleting / { sub(/^\*deleting   */, ""); sub(/\/$/, ""); if ($0 != "") print }' | /usr/bin/sort | \
-        /usr/bin/awk 'NR == 1 { prev = $0 "/"; print; next } index($0, prev) != 1 { prev = $0 "/"; print }' | \
-        while IFS= read -r rel_path
-        do
-                if [ -d "${shadow_webroot_dir}/${rel_path}" ] && [ ! -L "${shadow_webroot_dir}/${rel_path}" ]
+        /usr/bin/rsync -rli --dry-run --delete --exclude-from="${rsync_exclude_list}" "${webroot_dir}/" "${shadow_webroot_dir}/" | \
+                /usr/bin/awk '/^\*deleting / { sub(/^\*deleting   */, ""); sub(/\/$/, ""); if ($0 != "") print }' | /usr/bin/sort | \
+                /usr/bin/awk 'NR == 1 { prev = $0 "/"; print; next } index($0, prev) != 1 { prev = $0 "/"; print }' | \
+                while IFS= read -r rel_path
+                do
+                        if [ -d "${shadow_webroot_dir}/${rel_path}" ] && [ ! -L "${shadow_webroot_dir}/${rel_path}" ]
+                        then
+                                /bin/echo "DIR:${webroot_dir}/${rel_path}" >> "${staged_del_log}"
+                        else
+                                /bin/echo "${webroot_dir}/${rel_path}" >> "${staged_del_log}"
+                        fi
+                done
+
+                publish_delta() {
+                        op_type="${1}"; pkg_file="${2}"
+                        pkg_sha="$(compute_sha256 "${pkg_file}")"
+                        s3_key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${pkg_file}")"
+                        [ -z "${pkg_sha}" ] && return 1
+                        "${datastore_ops_dir}/PutToDatastore.sh" "${bucket_type}" "${pkg_file}" "filesystem-sync/${bucket_type}/" "distributed" "no" "${webroot_dir}" || return 1
+                        if ! execute_ops_sql "INSERT INTO adt_ops.adt_filesystem_delta_index (bucket_type, source_node, op_type, s3_key, sha256, created_epoch) VALUES ('${bucket_type}', '${local_hostname}', '${op_type}', '${s3_key}', '${pkg_sha}', ${current_epoch});" >/dev/null
+                        then
+                                "${datastore_ops_dir}/DeleteFromDatastore.sh" "${bucket_type}" "${s3_key}" "distributed" "${webroot_dir}" >/dev/null 2>&1 || true
+                                return 1
+                        fi
+                        return 0
+                }
+
+        if [ -s "${staged_del_log}" ] && publish_delta "DEL" "${staged_del_log}"
+        then
+                while IFS= read -r target_entry
+                do
+                        case "${target_entry}" in
+                                DIR:*) /bin/rm -rf "${shadow_webroot_dir}/${target_entry#DIR:${webroot_dir}/}" ;;
+                                *)     /bin/rm -f  "${shadow_webroot_dir}/${target_entry#${webroot_dir}/}" ;;
+                        esac
+                done < "${staged_del_log}"
+        fi
+
+        if [ -s "${staged_add_rel}" ]
+        then
+                /bin/sed "s|^|${webroot_dir}/|" "${staged_add_rel}" > "${staged_add_rel}.full"
+                if /usr/bin/tar --no-recursion --ignore-failed-read -czf "${staged_add_tar}" -T "${staged_add_rel}.full" 2>/dev/null && [ -s "${staged_add_tar}" ]
                 then
-                        /bin/echo "DIR:${webroot_dir}/${rel_path}" >> "${staged_del_log}"
-                else
-                        /bin/echo "${webroot_dir}/${rel_path}" >> "${staged_del_log}"
+                        publish_delta "ADD" "${staged_add_tar}" && \
+                                /usr/bin/rsync -a --ignore-missing-args --files-from="${staged_add_rel}" "${webroot_dir}/" "${shadow_webroot_dir}/"
                 fi
-        done
-
-publish_delta() {
-        op_type="${1}"; pkg_file="${2}"
-        pkg_sha="$(compute_sha256 "${pkg_file}")"
-        s3_key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${pkg_file}")"
-        [ -z "${pkg_sha}" ] && return 1
-        "${datastore_ops_dir}/PutToDatastore.sh" "${bucket_type}" "${pkg_file}" "filesystem-sync/${bucket_type}/" "distributed" "no" "${webroot_dir}" || return 1
-        if ! execute_ops_sql "INSERT INTO adt_ops.adt_filesystem_delta_index (bucket_type, source_node, op_type, s3_key, sha256, created_epoch) VALUES ('${bucket_type}', '${local_hostname}', '${op_type}', '${s3_key}', '${pkg_sha}', ${current_epoch});" >/dev/null
-        then
-                "${datastore_ops_dir}/DeleteFromDatastore.sh" "${bucket_type}" "${s3_key}" "distributed" "${webroot_dir}" >/dev/null 2>&1 || true
-                return 1
         fi
-        return 0
-}
 
-if [ -s "${staged_del_log}" ] && publish_delta "DEL" "${staged_del_log}"
-then
-        while IFS= read -r target_entry
-        do
-                case "${target_entry}" in
-                        DIR:*) /bin/rm -rf "${shadow_webroot_dir}/${target_entry#DIR:${webroot_dir}/}" ;;
-                        *)     /bin/rm -f  "${shadow_webroot_dir}/${target_entry#${webroot_dir}/}" ;;
-                esac
-        done < "${staged_del_log}"
-fi
-
-if [ -s "${staged_add_rel}" ]
-then
-        /bin/sed "s|^|${webroot_dir}/|" "${staged_add_rel}" > "${staged_add_rel}.full"
-        if /usr/bin/tar --no-recursion --ignore-failed-read -czf "${staged_add_tar}" -T "${staged_add_rel}.full" 2>/dev/null && [ -s "${staged_add_tar}" ]
-        then
-                publish_delta "ADD" "${staged_add_tar}" && \
-                        /usr/bin/rsync -a --ignore-missing-args --files-from="${staged_add_rel}" "${webroot_dir}/" "${shadow_webroot_dir}/"
-        fi
-fi
-
-exit 0
+        exit 0
