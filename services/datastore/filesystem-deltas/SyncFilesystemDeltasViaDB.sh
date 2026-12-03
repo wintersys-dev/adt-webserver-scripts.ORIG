@@ -7,11 +7,19 @@
 #: Version:     1.2
 #: Usage:       SyncFilesystemDeltasViaDB.sh <sync|housekeep|reset> "<webroot_dir>" [bucket_type]
 
-[ "${1}" = "-h" ] || [ "${1}" = "--help" ] && { /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-; exit 0; }
-[ ! -r /home/homedir.dat ] && { /bin/echo "Error: /home/homedir.dat missing" >&2; exit 1; }
+if [ "${1}" = "-h" ] || [ "${1}" = "--help" ]
+then
+        /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-
+        exit 0
+fi
 
-HOME="$(/bin/cat /home/homedir.dat)"
-export HOME
+if [ -r /home/homedir.dat ]
+then
+        HOME="$(/bin/cat /home/homedir.dat)"
+else
+        /bin/echo "Error: Neither /home/homedir.dat nor /home/buildhome.dat found" >&2
+        exit 1
+fi
 
 operation_mode="${1}"
 webroot_dir="${2%/}"
