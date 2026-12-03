@@ -128,24 +128,30 @@ then
         /bin/rm -f "${HOME}/applicationsourcecode.tar.gz${archive_id}"
 fi
 
-# Reset shadow directory and align sync cursor with restored webroot (DB & S3 backends)
-/bin/rm -rf /var/www/html1
-restored_last_id="0"
-if [ -f /var/www/html/.adt_last_applied_id ]
+# Reset shadow directory and align sync cursor if webroot syncing is enabled
+if [ "`${HOME}/utilities/config/CheckConfigValue.sh SYNCWEBROOTS:1`" = "1" ]
 then
-        restored_last_id="$(/bin/cat /var/www/html/.adt_last_applied_id 2>/dev/null || /bin/echo "0")"
+        /bin/rm -rf /var/www/html1
+        restored_last_id="0"
+        if [ -f /var/www/html/.adt_last_applied_id ]
+        then
+                restored_last_id="$(/bin/cat /var/www/html/.adt_last_applied_id 2>/dev/null || /bin/echo "0")"
+                /bin/rm -f /var/www/html/.adt_last_applied_id
+        fi
+
+        for sync_state_dir in "${HOME}/runtime/filesystem_sync/webroot-sync" "${HOME}/runtime/filesystem_sync_s3/webroot-sync"
+        do
+                /bin/mkdir -p "${sync_state_dir}"
+                /bin/echo "${restored_last_id}" > "${sync_state_dir}/.last_applied_id"
+                if [ -f "${paused_ready_flag}" ]
+                then
+                        /bin/touch "${sync_state_dir}/.reinstalled"
+                fi
+        done
+else
         /bin/rm -f /var/www/html/.adt_last_applied_id
 fi
 
-for sync_state_dir in "${HOME}/runtime/filesystem_sync/webroot-sync" "${HOME}/runtime/filesystem_sync_s3/webroot-sync"
-do
-        /bin/mkdir -p "${sync_state_dir}"
-        /bin/echo "${restored_last_id}" > "${sync_state_dir}/.last_applied_id"
-        if [ -f "${paused_ready_flag}" ]
-        then
-                /bin/touch "${sync_state_dir}/.reinstalled"
-        fi
-done
 
 if ( [ "`${HOME}/application/monitoring/CheckIfApplicationIsInstalled.sh | /bin/grep 'APPLICATION_INSTALLED:1'`" != "" ] )
 then
