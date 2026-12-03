@@ -140,6 +140,11 @@ else
         /bin/echo "0" > "${sync_state_dir}/.last_applied_id"
 fi
 
+if [ -f "${paused_ready_flag}" ]
+then
+        /bin/touch "${sync_state_dir}/.reinstalled"
+fi
+
 if ( [ "`${HOME}/application/monitoring/CheckIfApplicationIsInstalled.sh | /bin/grep 'APPLICATION_INSTALLED:1'`" != "" ] )
 then
         /bin/touch ${HOME}/runtime/BESPOKE_APPLICATION_INSTALLED
