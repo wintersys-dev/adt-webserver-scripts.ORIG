@@ -1,0 +1,242 @@
+#!/bin/sh
+#: Name:        SyncFilesystemDeltasViaDB.sh
+#: Purpose:     Captures local webroot deltas via rsync, uploads archives to S3,
+#:              indexes them in adt_ops with SHA-256 verification, and replays peer deltas.
+#: Author:      Peter Winter
+#: Date:        03/12/2026
+#: Version:     1.3
+#: Usage:       SyncFilesystemDeltasViaDB.sh <sync|housekeep|reset> "<webroot_dir>" [bucket_type]
+
+[ "${1}" = "-h" ] || [ "${1}" = "--help" ] && { /usr/bin/grep '^#:' "$0" | /usr/bin/cut -c 4-; exit 0; }
+[ ! -r /home/homedir.dat ] && { /bin/echo "Error: /home/homedir.dat missing" >&2; exit 1; }
+
+HOME="$(/bin/cat /home/homedir.dat)"
+export HOME
+
+operation_mode="${1}"
+webroot_dir="${2%/}"
+bucket_type="${3:-webroot-sync}"
+[ -z "${operation_mode}" ] || [ -z "${webroot_dir}" ] && { /bin/echo "Usage: $0 <sync|housekeep|reset> <webroot_dir> [bucket_type]" >&2; exit 1; }
+
+shadow_dir="${webroot_dir}1"
+local_hostname="$(/bin/hostname)"
+ops_dir="${HOME}/services/datastore/operations"
+config_script="${HOME}/utilities/config/ExtractConfigValue.sh"
+lock_script="${HOME}/utilities/remote/ManageTaskLock.sh"
+perms_script="${HOME}/security/EnforcePermissions.sh"
+
+run_dir="${HOME}/runtime/filesystem_sync/${bucket_type}"
+out_dir="${run_dir}/outgoing"
+in_dir="${run_dir}/incoming"
+last_id_file="${run_dir}/.last_applied_id"
+/bin/mkdir -p "${out_dir}" "${in_dir}"
+
+if [ ! -f "${run_dir}/.installed_ok" ]
+then
+        [ -z "$("${ops_dir}/ListFromDatastore.sh" "config" "INSTALLED_SUCCESSFULLY")" ] && exit 0
+        /bin/touch "${run_dir}/.installed_ok"
+fi
+
+db_types="$("${config_script}" 'DATABASE_INSTALLATION_TYPE' 2>/dev/null):$("${config_script}" 'DATABASE_DBaaS_INSTALLATION_TYPE' 2>/dev/null)"
+case "${db_types}" in
+        *Postgres*|*postgres*) db_cmd="${HOME}/utilities/remote/ConnectToRemotePostgres.sh" ;;
+        *)                     db_cmd="${HOME}/utilities/remote/ConnectToRemoteMySQL.sh" ;;
+esac
+
+sha256_of() { /usr/bin/sha256sum "${1}" | /usr/bin/awk '{print $1}'; }
+
+mount_bucket() {
+        [ -f "${run_dir}/.bucket_mounted" ] && return 0
+        spec="$(/bin/echo "${webroot_dir}" | /bin/sed 's:/:-:g')"
+        "${ops_dir}/ListFromDatastore.sh" "${bucket_type}" "" "${webroot_dir}" >/dev/null 2>&1 || \
+                "${ops_dir}/MountDatastore.sh" "${bucket_type}" "distributed" "${spec}" || return 1
+        /bin/touch "${run_dir}/.bucket_mounted"
+}
+
+if [ "${operation_mode}" = "reset" ]
+then
+        "${lock_script}" acquire "fs-idx-reset-${bucket_type}" 120 || exit 0
+        mount_bucket || true
+        for obj in $("${ops_dir}/ListFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}" "${webroot_dir}" 2>/dev/null)
+        do
+                [ -n "${obj}" ] && "${ops_dir}/DeleteFromDatastore.sh" "${bucket_type}" "filesystem-sync/${bucket_type}/${obj}" "distributed" "${webroot_dir}" || true
+        done
+        "${db_cmd}" "DELETE FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}';" >/dev/null || true
+        /bin/rm -rf "${shadow_dir}" "${last_id_file}" "${run_dir}/.bucket_mounted" "${out_dir}/"* "${in_dir}/"* "${run_dir}/.pending."*
+        "${lock_script}" release "fs-idx-reset-${bucket_type}" || true
+        exit 0
+fi
+
+if [ "${operation_mode}" = "housekeep" ]
+then
+        "${lock_script}" acquire "fs-idx-hk-${bucket_type}" 120 || exit 0
+        cutoff="$(( $(/usr/bin/date +%s) - 5184000 ))"
+        for key in $("${db_cmd}" "SELECT s3_key FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff};" || true)
+        do
+                [ -n "${key}" ] && "${ops_dir}/DeleteFromDatastore.sh" "${bucket_type}" "${key}" "distributed" "${webroot_dir}" || true
+        done
+        "${db_cmd}" "DELETE FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND created_epoch < ${cutoff};" >/dev/null || true
+        /usr/bin/find "${out_dir}" "${in_dir}" -type f -mmin +60 -delete 2>/dev/null || true
+        "${lock_script}" release "fs-idx-hk-${bucket_type}" || true
+        exit 0
+fi
+
+[ ! -f "${HOME}/runtime/WEBSERVER_READY" ] && exit 0
+
+lock_name="fs-idx-sync-${local_hostname}-${bucket_type}"
+"${lock_script}" acquire "${lock_name}" 180 || exit 0
+
+excl_file="${out_dir}/.excludes.$$"
+pending_file="${run_dir}/.pending.$$"
+tmp_items="${in_dir}/.items.$$"
+trap '/bin/rm -f "${excl_file}" "${pending_file}" "${tmp_items}"; "${lock_script}" release "${lock_name}" >/dev/null 2>&1 || true' EXIT INT TERM
+
+mount_bucket || exit 1
+
+: > "${excl_file}"
+[ -f "${out_dir}/exclusion_list.dat" ] && /bin/cat "${out_dir}/exclusion_list.dat" >> "${excl_file}"
+for m_path in $("${config_script}" 'DIRECTORIES_TO_MOUNT' 2>/dev/null | /usr/bin/tr ':' ' ')
+do
+        rel_m="${m_path#${webroot_dir}/}"; rel_m="${rel_m#/}"; rel_m="${rel_m%/}"
+        [ -n "${rel_m}" ] && /bin/echo "/${rel_m}/" >> "${excl_file}"
+done
+
+# STEP 1: Replay ordered peer deltas
+last_id="0"
+[ -f "${last_id_file}" ] && last_id="$(/bin/cat "${last_id_file}" 2>/dev/null || /bin/echo "0")"
+case "${last_id}" in ''|*[!0-9]*) last_id="0" ;; esac
+
+max_id="$("${db_cmd}" "SELECT COALESCE(MAX(id), 0) FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}';" 2>/dev/null | /usr/bin/tr -d '[:space:]')"
+case "${max_id}" in ''|*[!0-9]*) max_id="${last_id}" ;; esac
+[ "${max_id}" -lt "${last_id}" ] && { last_id="0"; /bin/echo "0" > "${last_id_file}"; }
+
+"${db_cmd}" "SELECT id, source_node, op_type, s3_key, COALESCE(sha256, '') FROM adt_ops.adt_filesystem_delta_index WHERE bucket_type='${bucket_type}' AND id > ${last_id} ORDER BY id ASC;" > "${pending_file}"
+
+if [ -s "${pending_file}" ]
+then
+        applied="0"
+        tab="$(/usr/bin/printf '\t')"
+        while IFS="${tab}" read -r d_id origin op s3_key exp_sha
+        do
+                [ -z "${d_id}" ] && continue
+                if [ "${origin}" != "${local_hostname}" ]
+                then
+                        pkg="${in_dir}/$(/usr/bin/basename "${s3_key}")"
+                        /bin/rm -f "${pkg}"
+                        "${ops_dir}/GetFromDatastore.sh" "${bucket_type}" "${s3_key}" "${in_dir}" "${webroot_dir}"
+                        [ ! -f "${pkg}" ] && exit 1
+
+                        if [ -n "${exp_sha}" ] && [ "${exp_sha}" != "NULL" ] && [ "$(sha256_of "${pkg}")" != "${exp_sha}" ]
+                        then
+                                /bin/echo "Error: SHA-256 mismatch on delta ${d_id}" >&2
+                                /bin/rm -f "${pkg}"; exit 1
+                        fi
+
+                        if [ "${op}" = "DEL" ]
+                        then
+                                while IFS= read -r target
+                                do
+                                        [ -z "${target}" ] && continue
+                                        case "${target}" in
+                                                DIR:"${webroot_dir}"/*)
+                                                        d_path="${target#DIR:}"; d_path="${d_path%/}"
+                                                        [ -d "${d_path}" ] && [ ! -L "${d_path}" ] && /bin/rm -rf "${d_path}"
+                                                        /bin/rm -rf "${shadow_dir}/${d_path#${webroot_dir}/}" ;;
+                                                "${webroot_dir}"/*)
+                                                        [ -L "${target}" ] || [ -f "${target}" ] && /bin/rm -f "${target}"
+                                                        /bin/rm -f "${shadow_dir}/${target#${webroot_dir}/}" ;;
+                                        esac
+                                done < "${pkg}"
+                                /usr/bin/find "${webroot_dir}" "${shadow_dir}" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+                        elif [ "${op}" = "ADD" ]
+                        then
+                                /usr/bin/tar -xzf "${pkg}" -C / --no-same-owner --owner=www-data --group=www-data || { /bin/rm -f "${pkg}"; exit 1; }
+                                if [ -d "${shadow_dir}" ]
+                                then
+                                        /usr/bin/tar -tzf "${pkg}" | /bin/sed "s|^${webroot_dir#/}/||; s|^/||" > "${tmp_items}"
+                                        [ -s "${tmp_items}" ] && /usr/bin/rsync -a --ignore-missing-args --exclude-from="${excl_file}" --files-from="${tmp_items}" "${webroot_dir}/" "${shadow_dir}/"
+                                fi
+                        else
+                                /bin/rm -f "${pkg}"; exit 1
+                        fi
+                        /bin/rm -f "${pkg}"
+                        applied="1"
+                fi
+                /bin/echo "${d_id}" > "${last_id_file}"
+        done < "${pending_file}"
+
+        [ "${applied}" = "1" ] && [ -x "${perms_script}" ] && "${perms_script}" "webroot-only"
+fi
+
+# STEP 2: Capture & publish local deltas
+if [ ! -d "${shadow_dir}" ]
+then
+        /bin/mkdir -p "${shadow_dir}"
+        /usr/bin/rsync -a --exclude-from="${excl_file}" "${webroot_dir}/" "${shadow_dir}/"
+        exit 0
+fi
+
+epoch="$(/usr/bin/date +%s)"
+tag="${local_hostname}.${epoch}.$(/usr/bin/shuf -i1000-9999 -n1)"
+add_list="${out_dir}/add.${tag}.list"
+add_tar="${out_dir}/add.${tag}.tar.gz"
+del_log="${out_dir}/del.${tag}.log"
+trap '/bin/rm -f "${excl_file}" "${pending_file}" "${tmp_items}" "${add_list}" "${add_tar}" "${del_log}"; "${lock_script}" release "${lock_name}" >/dev/null 2>&1 || true' EXIT INT TERM
+
+: > "${add_list}"; : > "${del_log}"
+
+/usr/bin/rsync -rli --checksum --dry-run --exclude-from="${excl_file}" "${webroot_dir}/" "${shadow_dir}/" | \
+        /usr/bin/awk '/^(>f|>L|cL|cd)/ { sub(/^[^ ]+ /, ""); print }' | \
+        while IFS= read -r rel
+        do
+                rel="${rel%/}"
+                [ -n "${rel}" ] && { [ -L "${webroot_dir}/${rel}" ] || [ -f "${webroot_dir}/${rel}" ] || [ -d "${webroot_dir}/${rel}" ]; } && /bin/echo "${rel}" >> "${add_list}"
+        done
+
+        /usr/bin/rsync -rli --dry-run --delete --exclude-from="${excl_file}" "${webroot_dir}/" "${shadow_dir}/" | \
+                /usr/bin/awk '/^\*deleting / { sub(/^\*deleting   */, ""); sub(/\/$/, ""); if ($0 != "") print }' | /usr/bin/sort | \
+                /usr/bin/awk 'NR == 1 { prev = $0; print; next } index($0, prev "/") != 1 { prev = $0; print }' | \
+                while IFS= read -r rel
+                do
+                        if [ -d "${shadow_dir}/${rel}" ] && [ ! -L "${shadow_dir}/${rel}" ]
+                        then
+                                /bin/echo "DIR:${webroot_dir}/${rel}" >> "${del_log}"
+                        else
+                                /bin/echo "${webroot_dir}/${rel}" >> "${del_log}"
+                        fi
+                done
+
+                publish_delta() {
+                        op="${1}"; file="${2}"
+                        sha="$(sha256_of "${file}")"
+                        key="filesystem-sync/${bucket_type}/$(/usr/bin/basename "${file}")"
+                        [ -z "${sha}" ] && return 1
+                        "${ops_dir}/PutToDatastore.sh" "${bucket_type}" "${file}" "filesystem-sync/${bucket_type}/" "distributed" "no" "${webroot_dir}" || return 1
+                        if ! "${db_cmd}" "INSERT INTO adt_ops.adt_filesystem_delta_index (bucket_type, source_node, op_type, s3_key, sha256, created_epoch) VALUES ('${bucket_type}', '${local_hostname}', '${op}', '${key}', '${sha}', ${epoch});" >/dev/null
+                        then
+                                "${ops_dir}/DeleteFromDatastore.sh" "${bucket_type}" "${key}" "distributed" "${webroot_dir}" >/dev/null 2>&1 || true
+                                return 1
+                        fi
+                        return 0
+                }
+
+        if [ -s "${del_log}" ] && publish_delta "DEL" "${del_log}"
+        then
+                while IFS= read -r target
+                do
+                        case "${target}" in
+                                DIR:*) /bin/rm -rf "${shadow_dir}/${target#DIR:${webroot_dir}/}" ;;
+                                *)     /bin/rm -f  "${shadow_dir}/${target#${webroot_dir}/}" ;;
+                        esac
+                done < "${del_log}"
+        fi
+
+        if [ -s "${add_list}" ] && /usr/bin/tar -C "${webroot_dir}" --no-recursion --ignore-failed-read -czf "${add_tar}" -T "${add_list}" 2>/dev/null && [ -s "${add_tar}" ]
+        then
+                if publish_delta "ADD" "${add_tar}"
+                then
+                        /usr/bin/rsync -a --ignore-missing-args --files-from="${add_list}" "${webroot_dir}/" "${shadow_dir}/"
+                fi
+        fi
+
+        exit 0
