@@ -211,7 +211,7 @@ then
                                                         [ -L "${deleted_target}" ] || [ -f "${deleted_target}" ] && /bin/rm -f "${deleted_target}" "${shadow_webroot_dir}/${deleted_target#${webroot_dir}/}" ;;
                                         esac
                                 done < "${downloaded_package}"
-                                /usr/bin/find "${webroot_dir}" "${shadow_webroot_dir}" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+                              #  /usr/bin/find "${webroot_dir}" "${shadow_webroot_dir}" -mindepth 1 -type d -empty -delete 2>/dev/null || true
                         elif [ "${delta_op_type}" = "ADD" ]
                         then
                                 /usr/bin/tar -xzf "${downloaded_package}" -C / --no-same-owner --owner=www-data --group=www-data || exit 1
@@ -257,7 +257,7 @@ staged_del_log="${staged_prefix}.del.log"
 
 /usr/bin/rsync -rli --dry-run --delete --exclude-from="${rsync_exclude_list}" "${webroot_dir}/" "${shadow_webroot_dir}/" | \
         /usr/bin/awk '/^\*deleting / { sub(/^\*deleting   */, ""); sub(/\/$/, ""); if ($0 != "") print }' | /usr/bin/sort | \
-        /usr/bin/awk 'NR == 1 { prev = $0; print; next } index($0, prev "/") != 1 { prev = $0; print }' | \
+        /usr/bin/awk 'NR == 1 { prev = $0 "/"; print; next } index($0, prev) != 1 { prev = $0 "/"; print }' | \
         while IFS= read -r rel_path
         do
                 if [ -d "${shadow_webroot_dir}/${rel_path}" ] && [ ! -L "${shadow_webroot_dir}/${rel_path}" ]
