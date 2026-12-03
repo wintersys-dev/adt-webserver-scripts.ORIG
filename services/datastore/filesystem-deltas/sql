@@ -1,0 +1,73 @@
+CREATE DATABASE IF NOT EXISTS `adt_ops`
+    CHARACTER SET utf8mb4
+    COLLATE utf8mb4_unicode_ci;
+
+-- 1. Filesystem Delta Sync Index (v1.1 with SHA-256 package integrity)
+CREATE TABLE IF NOT EXISTS `adt_ops`.`adt_filesystem_delta_index` (
+    `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `bucket_type`   VARCHAR(128)    NOT NULL,
+    `source_node`   VARCHAR(255)    NOT NULL,
+    `op_type`       VARCHAR(16)     NOT NULL,
+    `s3_key`        VARCHAR(512)    NOT NULL,
+    `sha256`        CHAR(64)        DEFAULT NULL,
+    `created_epoch` BIGINT UNSIGNED NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_bucket_id` (`bucket_type`, `id`),
+    KEY `idx_bucket_epoch` (`bucket_type`, `created_epoch`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 2. Module 1: System Authorization Flags & Auto-Relock Gate
+CREATE TABLE IF NOT EXISTS `adt_ops`.`adt_system_flags` (
+    `flag_name`     VARCHAR(128)    NOT NULL,
+    `is_enabled`    TINYINT(1)      NOT NULL DEFAULT 0,
+    `unlocked_by`   VARCHAR(255)    DEFAULT NULL,
+    `unlocked_at`   BIGINT UNSIGNED DEFAULT NULL,
+    `expires_epoch` BIGINT UNSIGNED DEFAULT NULL,
+    `reason`        VARCHAR(512)    DEFAULT NULL,
+    PRIMARY KEY (`flag_name`),
+    KEY `idx_enabled_expires` (`is_enabled`, `expires_epoch`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Seed default fail-closed (locked) state for webroot deployments
+INSERT IGNORE INTO `adt_ops`.`adt_system_flags` (`flag_name`, `is_enabled`, `reason`)
+VALUES ('webroot_deploy_unlocked', 0, 'Initial fail-closed state');
+
+
+
+
+CREATE SCHEMA IF NOT EXISTS adt_ops;
+
+-- 1. Filesystem Delta Sync Index (v1.1 with SHA-256 package integrity)
+CREATE TABLE IF NOT EXISTS adt_ops.adt_filesystem_delta_index (
+    id            BIGSERIAL    PRIMARY KEY,
+    bucket_type   VARCHAR(128) NOT NULL,
+    source_node   VARCHAR(255) NOT NULL,
+    op_type       VARCHAR(16)  NOT NULL,
+    s3_key        VARCHAR(512) NOT NULL,
+    sha256        CHAR(64)     DEFAULT NULL,
+    created_epoch BIGINT       NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_adt_fs_delta_bucket_id
+    ON adt_ops.adt_filesystem_delta_index (bucket_type, id);
+
+CREATE INDEX IF NOT EXISTS idx_adt_fs_delta_bucket_epoch
+    ON adt_ops.adt_filesystem_delta_index (bucket_type, created_epoch);
+
+-- 2. Module 1: System Authorization Flags & Auto-Relock Gate
+CREATE TABLE IF NOT EXISTS adt_ops.adt_system_flags (
+    flag_name     VARCHAR(128) PRIMARY KEY,
+    is_enabled    SMALLINT     NOT NULL DEFAULT 0,
+    unlocked_by   VARCHAR(255) DEFAULT NULL,
+    unlocked_at   BIGINT       DEFAULT NULL,
+    expires_epoch BIGINT       DEFAULT NULL,
+    reason        VARCHAR(512) DEFAULT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_adt_system_flags_enabled_expires
+    ON adt_ops.adt_system_flags (is_enabled, expires_epoch);
+
+-- Seed default fail-closed (locked) state for webroot deployments
+INSERT INTO adt_ops.adt_system_flags (flag_name, is_enabled, reason)
+VALUES ('webroot_deploy_unlocked', 0, 'Initial fail-closed state')
+ON CONFLICT (flag_name) DO NOTHING;
