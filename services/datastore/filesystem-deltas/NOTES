@@ -1,3 +1,20 @@
 * * * * * /home/X*X/services/datastore/filesystem-deltas/SyncFileSystemDeltasPureS3.sh push "/etc/wireguard/clients" "wireguard-auth"
 * * * * * /home/X*X/services/datastore/filesystem-deltas/SyncFileSystemDeltasPureS3.sh pull "/etc/wireguard/clients" "wireguard-auth" "systemctl reload wg-quick@wg0"
 
+
+Yes — SyncFileSystemDeltasPureS3.sh is an ideal fit for passing WireGuard configs from Reverse Proxies to Authenticator machines.
+
+Why It Fits That Exact Workflow So Well
+
+1. Strict Security Isolation: Authenticator machines stay 100% isolated from your SQL database (adt_ops)—they only ever pull from their scoped S3 bucket (GetFromDatastore.sh), never needing database hostnames, firewall openings, or credentials.
+2. Atomic Multi-File Delivery: When a new WireGuard peer config is generated or revoked on the Reverse Proxy, SyncFileSystemDeltasPureS3.sh delivers the complete config file (or deletion) to the Authenticator before firing post_sync_cmd (such as reloading WireGuard or updating peer lists)—avoiding partial-write race conditions.
+3. Zero Inbound Firewall Ports on Authenticators: Authenticators never need an open SSH, rsync, or API port facing the Reverse Proxy; everything flows outbound over HTTPS to object storage.
+
+One Security Detail for WireGuard Keys (chmod 600)
+
+Because WireGuard .conf files contain private keys or preshared keys, make sure your post_sync_cmd on the Authenticator tightens permissions immediately whenever new files arrive (since tar -xzf preserves source umask/permissions):
+sh
+/home/X*X/services/datastore/filesystem-deltas/SyncFileSystemDeltasPureS3.sh pull "/etc/wireguard/clients" "wireguard-auth" "chmod 700 /etc/wireguard/clients && chmod 600 /etc/wireguard/clients/*"
+Use code with caution.
+(And if you ever run multiple Reverse Proxies that each generate their own WireGuard client configs, give each Reverse Proxy its own bucket_type—e.g., wireguard-auth-rp1 and wireguard-auth-rp2—into separate subdirectories /etc/wireguard/clients/rp1 and /etc/wireguard/clients/rp2 so each channel maintains the strict single-publisher guarantee!)
+Ready to jump into Module 1 (adt_ops.adt_system_flags authorization gate & auto-relock), or move on to Module 2 (OffloadAssetsToS3.sh + webserver S3 read-through)?
